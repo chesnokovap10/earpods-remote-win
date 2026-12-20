@@ -92,6 +92,16 @@ struct SharedDetector {
         const bool up = amplitude > std::sqrt(profile.up.level * profile.down.level);
         const auto &press = up ? profile.up : profile.down;
         const auto &release = up ? profile.upRelease : profile.downRelease;
+        // A shared RAW release can exceed the 3x limit for new presses.
+        // Cancel both pending and active repeats before filtering that edge.
+        if (!up && amplitude > 3.f * press.level && (held == -1 || weakDown >= 0) &&
+            (edge.peak > 0 || (off >= 0.49f && off > on))) {
+            weakDown = -1;
+            softHold = false;
+            held = remaining = 0;
+            lastRelease = edge.time;
+            return 0;
+        }
         // Quiet minus clicks can have a release below 35% of the reference.
         if (weakDown >= 0 && edge.time - weakDown > 300 * ms) {
             // A quiet hold may have no repeat. Accept exactly one confirmed

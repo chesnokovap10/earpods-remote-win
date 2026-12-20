@@ -357,6 +357,31 @@ int main(){
             assert(!raw.repeat(2500*pods::ms));
         }
         puts("UNMUTE RAW: both keys, taps, 500/150 ms repeats and releases OK");
+        // UNMUTE 00:21:44.650: release at 1120 ms was discarded as
+        // too loud, allowing five more steps down to zero.
+        {
+            pods::SharedDetector raw;
+            auto edgeAt=[&](int t,float peak,float on,float off){
+                pods::Edge e{};
+                e.time=t*pods::ms;
+                e.peak=peak;
+                return raw.classifyScores(e,idleProfile,on,off);
+            };
+            assert(edgeAt(0,-148,.875f,.158f)==-1);
+            for(int t:{500,655,810,965}) assert(raw.repeat(t*pods::ms)==-1);
+            assert(!edgeAt(1120,745,.223f,.593f));
+            assert(!raw.held && !raw.remaining);
+            for(int t=1120;t<2000;t+=150) assert(!raw.repeat(t*pods::ms));
+            assert(!edgeAt(2000,-148,.820f,.158f));
+            assert(raw.softHold);
+            assert(!edgeAt(2410,745,.223f,.593f));
+            assert(!raw.softHold && raw.weakDown<0 && !raw.repeat(2500*pods::ms));
+            assert(!edgeAt(2650,745,.223f,.593f));
+            assert(edgeAt(2800,-148,.875f,.158f)==-1);
+            assert(!edgeAt(2950,224,.249f,.854f));
+            assert(!raw.repeat(3300*pods::ms));
+        }
+        puts("UNMUTE: oversized release cancels pending and active minus repeats OK");
         pods::Detector idle;
         auto logged=[&](int t,float peak,float on,float off){
             pods::Edge e{};
