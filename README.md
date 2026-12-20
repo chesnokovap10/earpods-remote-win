@@ -12,16 +12,16 @@
 
 ```mermaid
 flowchart TD
-    A["Кнопка<br/>EarPods"] --> B["ALC294<br/>Узел 0x19"]
-    B -->|"Тег 1"| C["RTKVHD64.sys"]
-    C -->|"WPP · ID 54"| D["Сеанс ETW"]
-    D -->|"0x0400000D"| E["DOWN<br/>Нажатие"]
-    D -->|"0x0400002D"| F["UP<br/>Отпускание"]
-    E --> G["Разбор серии<br/>по времени"]
+    A["EarPods<br/>Center button"] --> B["ALC294<br/>Node 0x19"]
+    B -->|"Tag 1"| C["RTKVHD64.sys"]
+    C -->|"WPP · ID 54"| D["ETW session"]
+    D -->|"0x0400000D"| E["DOWN<br/>Press"]
+    D -->|"0x0400002D"| F["UP<br/>Release"]
+    E --> G["Detect clicks<br/>by timing"]
     F --> G
-    G --> H["1 клик<br/>Play / Pause"]
-    G --> I["2 клика<br/>Next"]
-    G --> J["3 клика<br/>Previous"]
+    G --> H["1 click<br/>Play / Pause"]
+    G --> I["2 clicks<br/>Next"]
+    G --> J["3 clicks<br/>Previous"]
 ```
 
 Программа работает в одном процессе. Она использует установленный драйвер без изменения его файлов и настроек, не открывает микрофон, не отправляет команды кодеку и не требует службы.
@@ -60,7 +60,7 @@ sequenceDiagram
     App->>ETW: StartTraceW
     App->>ETW: OpenTraceW
     App->>ETW: EnableTraceEx2
-    ETW->>RT: Включить WPP
+    ETW->>RT: Enable WPP
     RT-->>ETW: DOWN · 0x0400000D
     App->>ETW: FLUSH
     ETW-->>App: onEvent · DOWN
