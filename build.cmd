@@ -11,7 +11,7 @@ if not "%commit%"=="unknown" (
     git diff --quiet HEAD -- src tests build.cmd
     if errorlevel 1 set "commit=%commit%-dirty"
 )
-echo EarPods Remote commit %commit%
+echo EarPods Remote commit #%commit%
 set "flags=/DEARPODS_COMMIT=%commit% /Isrc /nologo /std:c++20 /utf-8 /O2 /MT /EHsc /W4 /permissive- /guard:cf"
 cl %flags% tests\tests.cpp /Fobuild\tests.obj /Febuild\tests.exe /link advapi32.lib user32.lib shell32.lib ole32.lib windowsapp.lib cfgmgr32.lib && build\tests.exe || exit /b 1
 cl %flags% src\main.cpp src\volume.cpp /Fobuild\ /Febuild\EarPodsRemote.exe /link /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup /guard:cf advapi32.lib user32.lib shell32.lib wtsapi32.lib taskschd.lib oleaut32.lib windowsapp.lib ole32.lib cfgmgr32.lib

@@ -29,7 +29,7 @@ using std::wstring;
 #endif
 #define PODS_STRING_IMPL(x) #x
 #define PODS_STRING(x) PODS_STRING_IMPL(x)
-constexpr char buildCommit[]=PODS_STRING(EARPODS_COMMIT);
+constexpr char buildCommit[]="#" PODS_STRING(EARPODS_COMMIT);
 
 constexpr auto taskPrefix=L"EarPodsRemote-";
 constexpr auto sectionName=L"Local\\EarPodsRemote.State.v5";
