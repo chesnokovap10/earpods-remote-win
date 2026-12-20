@@ -161,33 +161,47 @@ void showStatus(bool enabled,HRESULT hr){
         if(s.error==5) consolePrint(L"  Проверьте права ETW и группу «Пользователи журналов производительности».\n");
     }
 }
-void printEntry(const Entry& e,int width){
+void printEntry(const MonitorEntry& row,int width){
+    const auto& e=row.event;
     auto t=e.time;
     wchar_t detail[128]{},line[256]{};
-    if(e.kind==Up) swprintf_s(detail,L" %4d мс   ETW %.2f мс",e.held,e.delay);
+    auto label=kinds[e.kind];
+    if(row.volume){
+        label=row.volume>0?L"VOL +":L"VOL −";
+        swprintf_s(detail,L"  %ls    %ls",row.repeat?L"повтор":L"шаг",row.sharedInput?L"UNMUTE":L"MUTE");
+    }else if(e.kind==Up) swprintf_s(detail,L" %4d мс   ETW %.2f мс",e.held,e.delay);
     else if(e.kind==Down) swprintf_s(detail,L"   ETW %.2f мс",e.delay);
     else if(e.kind!=Reset) swprintf_s(detail,L"  →  %ls",actions[e.action]);
-    swprintf_s(line,L"  %02u:%02u:%02u.%03u    %-9ls%ls",t.wHour,t.wMinute,t.wSecond,t.wMilliseconds,kinds[e.kind],detail);
-    color(e.action?10:7);
+    swprintf_s(line,L"  %02u:%02u:%02u.%03u    %-9ls%ls",t.wHour,t.wMinute,t.wSecond,t.wMilliseconds,label,detail);
+    color(row.volume?11:e.action?10:7);
     consolePrint(L"%-*ls\n",width,line);
     color();
 }
 void monitor(){
-    auto s=snapshot();
-    uint64_t cursor=s.total>12?s.total-12:0;
+    uint64_t cursor=0;
+    bool first=true;
     wstring footer;
     header();
     consolePrint(L"  Мониторинг    /    Esc — назад\n\n");
     for(;;){
-        s=snapshot();
-        if(s.total-cursor>64) cursor=s.total-64;
+        State s;
+        MonitorHistory events;
+        {
+            std::lock_guard lock(gate);
+            s=state;
+            events=history;
+        }
+        if(first && events.total>12) cursor=events.total-12;
+        first=false;
+        if(events.total-cursor>64) cursor=events.total-64;
         // Overwrite the old footer in one write, padding only its leftover tail.
-        while(cursor<s.total){
-            printEntry(s.ring[cursor++%64],int(footer.size()));
+        while(cursor<events.total){
+            printEntry(events.ring[cursor++%64],int(footer.size()));
             footer.clear();
         }
         wchar_t line[128]{};
-        swprintf_s(line,L"  Нажатий %lu    потерь %lu    ETW %ls    код %lu",s.presses,s.lost,s.active?L"ON":L"OFF",s.error);
+        swprintf_s(line,L"  Центр %lu    + %u    − %u    повторов %u    потерь %lu    ETW %ls    код %lu",
+                   s.presses,s.volumeUp,s.volumeDown,s.repeats,s.lost,s.active?L"ON":L"OFF",s.error);
         if(footer!=line){
             consolePrint(L"%-*ls\r",int(footer.size()),line);
             footer=line;

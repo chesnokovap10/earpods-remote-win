@@ -10,6 +10,21 @@ std::mutex gate;
 Shared* shared=nullptr;
 Handle wake;
 State state{};
+// Protected by gate. Volume steps must not enter the playback command queue.
+struct MonitorEntry {
+    Entry event{};
+    int volume{};
+    bool repeat{}, sharedInput{};
+};
+struct MonitorHistory {
+    MonitorEntry ring[64]{};
+    uint64_t total{};
+    void volume(int key,bool repeat,bool sharedInput){
+        auto& row=ring[total++%64];
+        row={{},key,repeat,sharedInput};
+        GetLocalTime(&row.event.time);
+    }
+} history;
 Button button;
 int64_t freq;
 int64_t qpc(){ LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
@@ -27,6 +42,7 @@ void record(Kind k,int held,double delay=0){
     bool fastPause=k==Down && button.count==0 && button.cfg.v[0]==1;
     e={ {},k,action,held,fastPause,delay,GetTickCount64() };
     GetLocalTime(&e.time);
+    history.ring[history.total++%64]={e};
     if(k==Down) state.presses++;
     publish();
     if(wake) SetEvent(wake);

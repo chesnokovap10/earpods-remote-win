@@ -100,6 +100,13 @@ int main(){
     ev.UserDataLength=sizeof payload;
     onEvent(&ev); assert(state.presses==1);
     assert(state.ring[0].fastPause);
+    assert(history.total==1 && !history.ring[0].volume && history.ring[0].event.kind==Down);
+    history.volume(1,false,false);
+    history.volume(-1,true,true);
+    assert(history.ring[1].volume==1 && !history.ring[1].repeat && !history.ring[1].sharedInput);
+    assert(history.ring[2].volume==-1 && history.ring[2].repeat && history.ring[2].sharedInput);
+    assert(state.total==1 && state.presses==1);
+    puts("Monitor: volume steps and repeats stay out of playback queue OK");
     payload[1]=0x0c000005;
     onEvent(&ev); assert(button.down<0);
     h.ProviderId=msg82;

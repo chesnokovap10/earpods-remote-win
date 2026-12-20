@@ -64,6 +64,7 @@ void pods::report(bool ready,int key,bool repeat){
     std::lock_guard lock(gate);
     state.volumeReady=ready;
     state.volumeMode=static_cast<unsigned char>(status.load());
+    if(key) history.volume(key,repeat,status==Status::shared);
     if(key>0) ++state.volumeUp;
     if(key<0) ++state.volumeDown;
     if(repeat) ++state.repeats;
@@ -171,7 +172,7 @@ void startListening(){
     loggingEnabled=settings().logging!=0;
     {
         std::lock_guard lock(gate);
-        button.reset(); state={};
+        button.reset(); state={}; history={};
         state.pid=GetCurrentProcessId();
         ProcessIdToSessionId(state.pid,&state.session);
         publish();
