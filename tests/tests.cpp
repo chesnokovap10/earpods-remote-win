@@ -549,6 +549,16 @@ int main(){
         assert(!sample(5200,723,.172f,.707f,.907f));
         assert(!sample(5500,-82,.959f,-.043f,.981f));
         assert(!sample(9100,215,.172f,.707f,.907f));
+        // UNMUTE 23:57:08.381, strong release after a 1966 ms hold.
+        sharedDetector={};
+        assert(!sample(100,376,-.134f,.625f,.513f));
+        assert(!sample(200,-101,.901f,.014f,.967f));
+        assert(!sample(852,-9,.650f,-.125f,0));
+        assert(!sharedDetector.repeat(1800*pods::ms));
+        assert(sample(2166,376,-.134f,.625f,.513f)==-1);
+        assert(!sample(2351,92,-.455f,.553f,0));
+        assert(!sample(2500,-101,.901f,.014f,.967f));
+        assert(!sample(4466,376,.410f,.625f,.513f));
         idleProfile.downRelease.level=oldReleaseLevel;
         puts("UNMUTE: calibrated release after 2325 ms, outliers and duplicates OK");
         // An isolated impulse caused nine down steps in the shared stream.

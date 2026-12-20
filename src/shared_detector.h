@@ -82,13 +82,14 @@ struct SharedDetector {
             const bool distinctRelease = edge.peak > 0 && off >= 0.68f && off > on + 0.45f;
             // Input gain can change during a hold. When both edges match
             // independently, bound the release by its own calibration.
-            const bool calibrated = cleanPress && distinctRelease && core >= 0.75f &&
+            const bool calibrated = cleanPress && edge.peak > 0 &&
+                off >= 0.60f && off > on + 0.45f && core >= 0.45f &&
                 amplitude >= 0.4f * profile.downRelease.level &&
-                amplitude <= 1.7f * profile.downRelease.level;
+                amplitude <= 2.0f * profile.downRelease.level;
+            const bool matched = (fullPress && distinctRelease && core >= 0.35f) ||
+                (cleanPress && off >= 0.46f && off > on + 0.28f && core >= 0.64f);
             const bool confirmed = dt >= 60 * ms && amplitude >= 0.40f * weakLevel &&
-                (amplitude <= 1.7f * weakLevel || calibrated) && edge.peak > 0 &&
-                ((fullPress && distinctRelease && core >= 0.35f) ||
-                 (cleanPress && off >= 0.46f && off > on + 0.28f && core >= 0.64f));
+                (calibrated || (matched && edge.peak > 0 && amplitude <= 1.7f * weakLevel));
             if (amplitude < 0.5f * weakLevel && !confirmed)
                 return 0;
             const bool quiet = weakLevel < 0.25f * level;
