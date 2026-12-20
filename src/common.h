@@ -30,8 +30,7 @@ constexpr auto showName=L"Local\\EarPodsRemote.Menu.v4";
 constexpr auto stopName=L"Local\\EarPodsRemote.Stop.v4";
 constexpr auto regPath=L"SOFTWARE\\EarPodsRemote";
 constexpr const wchar_t* actions[]={L"Отключено",L"Play / Pause",L"Next",L"Previous",L"Stop"};
-constexpr const wchar_t* kinds[]={L"DOWN",L"UP",L"SINGLE",L"DOUBLE",L"TRIPLE",L"HOLD",L"Сброс",L"FIRST",L"SINGLE"};
-constexpr WORD keys[]={0,VK_MEDIA_PLAY_PAUSE,VK_MEDIA_NEXT_TRACK,VK_MEDIA_PREV_TRACK,VK_MEDIA_STOP};
+constexpr const wchar_t* kinds[]={L"DOWN",L"UP",L"SINGLE",L"DOUBLE",L"TRIPLE",L"HOLD",L"Сброс"};
 
 struct Handle {
     HANDLE h{};

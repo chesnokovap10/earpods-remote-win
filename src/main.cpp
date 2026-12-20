@@ -69,7 +69,7 @@ void pauseMenu(DWORD error=0){
 }
 void header(){
     clear(); color(11);
-    consolePrint(L"\n  EarPods Remote    /    0.3.5\n\n"); color();
+    consolePrint(L"\n  EarPods Remote    /    0.3.6\n\n"); color();
 }
 void showStatus(bool enabled,HRESULT hr){
     color(running?10:7);
@@ -95,7 +95,7 @@ void printEntry(const Entry& e){
     consolePrint(L"  %02u:%02u:%02u.%03u    %-9ls",t.wHour,t.wMinute,t.wSecond,t.wMilliseconds,kinds[e.kind]);
     if(e.kind==Up) consolePrint(L" %4d мс",e.held);
     if(e.kind==Down || e.kind==Up) consolePrint(L"   ETW %.2f мс",e.delay);
-    else if(e.kind!=Reset && e.kind!=Commit) consolePrint(L"  →  %ls",actions[e.action]);
+    else if(e.kind!=Reset) consolePrint(L"  →  %ls",actions[e.action]);
     consolePrint(L"\n"); color();
 }
 void monitor(){
@@ -363,8 +363,14 @@ int wmain(int argc,wchar_t**argv){
         return 0;
     }
     if(op==L"--player"){
-        Playback p; p.capture();
-        printf("manager=%d session=%d playing=%d\n",bool(p.manager),bool(p.original),p.wasPlaying);
+        auto manager=openManager();
+        MediaSession current{nullptr};
+        bool playing=false;
+        try{
+            if(manager) current=manager.GetCurrentSession();
+            if(current) playing=current.GetPlaybackInfo().PlaybackStatus()==MediaStatus::Playing;
+        }catch(const winrt::hresult_error& e){mediaException("player",e);}
+        printf("manager=%d session=%d playing=%d\n",bool(manager),bool(current),playing);
         return 0;
     }
     return ERROR_INVALID_PARAMETER;

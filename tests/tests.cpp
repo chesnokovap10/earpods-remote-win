@@ -1,46 +1,8 @@
-#include "session_audio.h"
 #include "trace.h"
 #include <cassert>
 #include <cstdio>
 #include <vector>
-struct FakeVolume final : IChannelAudioVolume {
-    float levels[2]{0.8f,0.3f};
-    std::vector<float> history;
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID,void**) override{return E_NOINTERFACE;}
-    ULONG STDMETHODCALLTYPE AddRef() override{return 2;}
-    ULONG STDMETHODCALLTYPE Release() override{return 1;}
-    HRESULT STDMETHODCALLTYPE GetChannelCount(UINT* n) override{*n=2;return S_OK;}
-    HRESULT STDMETHODCALLTYPE SetChannelVolume(UINT,float,LPCGUID) override{return E_FAIL;}
-    HRESULT STDMETHODCALLTYPE GetChannelVolume(UINT,float*) override{return E_FAIL;}
-    HRESULT STDMETHODCALLTYPE SetAllVolumes(UINT n,const float* v,LPCGUID) override{
-        assert(n==2); std::copy_n(v,n,levels);history.push_back(v[0]);return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE GetAllVolumes(UINT n,float* v) override{
-        assert(n==2);std::copy_n(levels,n,v);return S_OK;
-    }
-};
 int main(){
-    FakeVolume fake;
-    winrt::com_ptr<IChannelAudioVolume> volume;
-    volume.copy_from(&fake);
-    {
-        SessionFade m;
-        assert(!m.acquire({}));
-        assert(m.acquire(volume) && fake.levels[0]==0 && fake.levels[1]==0);
-        assert(fake.history.size()==15 && std::is_sorted(fake.history.rbegin(),fake.history.rend()));
-        assert(m.release() && m.release());
-        assert(fake.history.size()==25 && std::is_sorted(fake.history.begin()+15,fake.history.end()));
-        assert(fake.levels[0]==0.8f && fake.levels[1]==0.3f);
-        assert(m.acquire(volume));
-        m.since=GetTickCount64()-2100;
-        m.expire(); assert(!m && fake.levels[0]==0.8f);
-        assert(m.acquire(volume));
-        fake.levels[0]=0.5f; fake.levels[1]=0.25f;
-        assert(m.release() && fake.levels[0]==0.5f && fake.levels[1]==0.25f);
-        assert(m.acquire(volume));
-    }
-    assert(fake.levels[0]==0.5f && fake.levels[1]==0.25f);
-    puts("Smooth fade: monotonic, balance, timeout, external change, cleanup OK");
     LARGE_INTEGER rate; QueryPerformanceFrequency(&rate); freq=rate.QuadPart;
     EVENT_RECORD ev{};
     unsigned payload[2]={32,0x0400000d};
@@ -68,15 +30,6 @@ int main(){
     assert(defaults.valid() && defaults.logging==0);
     defaults.logging=1; assert(defaults.valid());
     defaults.logging=2; assert(!defaults.valid());
-    for(bool known:{false,true}) for(bool initial:{false,true}){
-        bool playing=!initial;
-        int skips=0, restores=0;
-        bool ok=switchTrack(known,initial,[&]{assert(!known && !skips);++restores;playing=!playing;return true;},
-            [&]{assert(restores==1 && playing==initial); ++skips;return true;},
-            [&](bool value){assert(known && !skips);++restores;playing=value;});
-        assert(ok && skips==1 && playing==initial);
-    }
-    puts("Logging defaults off; restore playing / paused BEFORE skip, legacy toggle OK");
     Button b;
     std::vector<Kind> result;
     int n=0,u=0;
@@ -94,33 +47,35 @@ int main(){
     fclose(fp);
     b.advance(7000000,emit);
     assert(n==11 && u==11);
-    assert((result==std::vector<Kind>{First,Commit,First,Triple,First,Commit,First,Commit,Hold,First,Triple,First,Commit,First,Commit}));
+    assert((result==std::vector<Kind>{Single,Triple,Single,Hold,Triple,Single,Single}));
     puts("Replay: 11 DOWN / 11 UP, two triples, hold, 341 ms gap separated");
     auto key=[&](int ms,bool d){ b.input(ms*1000LL,d,emit); };
     auto fresh=[&]{result.clear(); b.reset();};
     fresh();
-    key(0,true); assert(result==std::vector<Kind>{First});
+    key(0,true); assert(result.empty());
     key(20,true); key(100,false); key(101,false); key(110,true); key(111,false);
-    b.advance(299999,emit); assert(result.size()==1);
-    b.advance(300000,emit); assert((result==std::vector<Kind>{First,Commit}));
+    b.advance(299999,emit); assert(result.empty());
+    b.advance(300000,emit); assert((result==std::vector<Kind>{Single}));
     fresh();
     key(0,true); key(150,false); key(299,true); key(400,false);
-    b.advance(598999,emit); assert(result.size()==1);
-    b.advance(599000,emit); assert((result==std::vector<Kind>{First,Double}));
+    b.advance(598999,emit); assert(result.empty());
+    b.advance(599000,emit); assert((result==std::vector<Kind>{Double}));
     fresh();
     key(0,true); key(100,false); key(290,true); key(380,false); key(580,true);
-    assert((result==std::vector<Kind>{First,Triple}));
-    key(680,false); b.advance(1000000,emit); assert(result.size()==2);
+    assert((result==std::vector<Kind>{Triple}));
+    key(680,false); b.advance(1000000,emit); assert(result.size()==1);
     fresh();
-    key(0,true); key(150,false); key(300,true); assert((result==std::vector<Kind>{First,Commit,First}));
+    key(0,true); key(150,false); key(300,true); assert((result==std::vector<Kind>{Single}));
     b.advance(10400000,emit); assert(result.back()==Reset);
     fresh();
     key(0,true); key(100,false); key(200,true); b.reset(); b.advance(600000,emit);
-    assert(result.size()==1);
+    assert(result.empty());
+    fresh(); key(0,true); b.advance(500000,emit); assert(result.empty());
+    key(600,false); assert(result==std::vector<Kind>{Hold});
     fresh(); b.cfg.v[4]=800; key(0,true); key(650,false);
-    assert((result==std::vector<Kind>{First,Commit,Hold}));
+    assert((result==std::vector<Kind>{Hold}));
     fresh(); b.cfg.v[4]=300; b.cfg.v[0]=2;
     key(0,true); assert(result.empty()); key(100,false); b.advance(300000,emit);
     assert(result==std::vector<Kind>{Single});
-    puts("Immediate first, 299/300 ms boundary, double timeout, instant triple, bounce, reset OK");
+    puts("Deferred single, 299/300 ms boundary, double timeout, instant triple, bounce, reset OK");
 }

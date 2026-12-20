@@ -12,28 +12,27 @@ State snapshot(){
     return state;
 }
 void mediaLoop(){
-    Playback playback;
+    winrt::init_apartment(winrt::apartment_type::multi_threaded);
     std::unique_ptr<MediaWatch> watch;
     uint64_t cursor=0;
     for(;;){
         if(loggingEnabled && !watch){
             auto cfg=settings();
             logError=0;
-            mediaLog.line("start v0.3.5 window=%d hold=%d debounce=%d flush=%d",cfg.v[4],cfg.v[5],cfg.v[6],cfg.v[7]);
-            watch=std::make_unique<MediaWatch>(playback.manager);
+            mediaLog.line("start v0.3.6 window=%d hold=%d debounce=%d flush=%d",cfg.v[4],cfg.v[5],cfg.v[6],cfg.v[7]);
+            watch=std::make_unique<MediaWatch>(openManager());
             mediaLog.flush();
         }else if(!loggingEnabled && watch){
             watch.reset();
             mediaLog.pending.clear();
         }
         HANDLE waits[]={quit,wake,watch?watch->sessions->h:nullptr,watch?watch->changed->h:nullptr};
-        auto timeout=std::min<DWORD>(playback.mute.timeout(),watch?watch->timeout():INFINITE);
+        auto timeout=watch?watch->timeout():INFINITE;
         auto rc=WaitForMultipleObjects(waits[2] && waits[3]?4:2,waits,FALSE,timeout);
         if(rc==WAIT_OBJECT_0) break;
         if(rc==WAIT_FAILED){auto err=GetLastError();mediaLog.line("wait error=%lu",err);break;}
         if(rc!=WAIT_OBJECT_0+1){
             if(rc==WAIT_TIMEOUT){
-                playback.mute.expire();
                 if(watch && watch->timeout()==0) watch->delayed();
             }
             else watch->sample(rc==2?"sessions-changed":"playback-changed",rc==2);
@@ -43,7 +42,7 @@ void mediaLoop(){
         auto s=snapshot();
         if(s.total-cursor>64){
             mediaLog.line("overrun dropped=%llu",s.total-cursor-64);
-            cursor=s.total-64; playback.clear();
+            cursor=s.total-64;
         }
         while(cursor<s.total && WaitForSingleObject(quit,0)==WAIT_TIMEOUT){
             const auto& e=s.ring[cursor++%64];
@@ -53,24 +52,21 @@ void mediaLoop(){
             mediaLog.line("event=%llu at=%02u:%02u:%02u.%03u %s action=%s held=%dms ETW=%.3fms age=%llums lost=%lu",
                 cursor,t.wHour,t.wMinute,t.wSecond,t.wMilliseconds,gestureName[e.kind],
                 actionName[e.action],e.held,e.delay,age,s.lost);
-            if(e.kind==Reset){playback.clear();continue;}
-            if(e.action>4) continue;
-            if(!e.action && e.kind!=Commit && e.kind!=Double && e.kind!=Triple) continue;
-            if(!e.action && !playback.mute){playback.clear();continue;}
+            if(!e.action || e.action>4) continue;
             if(age>1000 || WTSGetActiveConsoleSessionId()!=s.session){
-                playback.clear();
                 mediaLog.line("skipped=%s",age>1000?"stale":"inactive-session");
                 continue;
             }
-            bool ok=playback.dispatch(e);
+            auto error=sendMediaCommand(e.action);
             if(watch) watch->arm();
             std::lock_guard lock(gate);
-            state.mediaError=ok?0:ERROR_ACCESS_DENIED;
+            state.mediaError=error;
             publish();
         }
         mediaLog.flush();
     }
-    playback.clear();
+    watch.reset();
+    winrt::uninit_apartment();
     mediaLog.line("stop"); mediaLog.flush();
 }
 void startListening(){

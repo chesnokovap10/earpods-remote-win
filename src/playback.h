@@ -1,9 +1,7 @@
 #pragma once
 #include "media_log.h"
-#include "session_audio.h"
 #include <winrt/Windows.Foundation.Collections.h>
 #include <memory>
-#include <chrono>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.Control.h>
 
@@ -88,154 +86,26 @@ struct MediaWatch {
     }
 };
 
-
-bool sendKey(int action){
-    INPUT input[2]{};
-    for(auto& k:input){
-        k.type=INPUT_KEYBOARD;
-        k.ki.wVk=keys[action];
-        k.ki.dwFlags=KEYEVENTF_EXTENDEDKEY;
-    }
-    input[1].ki.dwFlags|=KEYEVENTF_KEYUP;
-    SetLastError(0);
-    auto sent=SendInput(2,input,sizeof(INPUT));
-    auto error=sent==2?0UL:GetLastError();
-    mediaLog.line("SendInput action=%s sent=%u/2 error=%lu",actionName[action],sent,error);
-    return sent==2;
+MediaManager openManager(){
+    try{
+        return MediaManager::RequestAsync().get();
+    }catch(const winrt::hresult_error& e){mediaException("manager-init",e);return nullptr;}
 }
 
-struct Playback {
-    MediaManager manager{nullptr};
-    MediaSession original{nullptr};
-    bool wasPlaying=false, toggled=false;
-    SessionFade mute;
-    Playback(){
-        try{
-            winrt::init_apartment(winrt::apartment_type::multi_threaded);
-            manager=MediaManager::RequestAsync().get();
-        }catch(const winrt::hresult_error& e){mediaException("manager-init",e);}
+DWORD sendMediaCommand(int action){
+    constexpr WORD commands[]={0,APPCOMMAND_MEDIA_PLAY_PAUSE,APPCOMMAND_MEDIA_NEXTTRACK,
+                               APPCOMMAND_MEDIA_PREVIOUSTRACK,APPCOMMAND_MEDIA_STOP};
+    HWND shell=GetShellWindow();
+    DWORD error=ERROR_INVALID_WINDOW_HANDLE;
+    if(shell){
+        // The shell can return zero even when it handles the command. Never retry a toggle.
+        DWORD_PTR result{};
+        SetLastError(ERROR_SUCCESS);
+        if(SendMessageTimeoutW(shell,WM_APPCOMMAND,reinterpret_cast<WPARAM>(shell),
+                MAKELPARAM(0,commands[action]),SMTO_ABORTIFHUNG|SMTO_ERRORONEXIT,500,&result))
+            error=ERROR_SUCCESS;
+        else if(!(error=GetLastError())) error=ERROR_TIMEOUT;
     }
-    void clear(){ mute.release(); original=nullptr; wasPlaying=false; toggled=false; }
-    void capture(){
-        clear();
-        try{
-            if(!manager){mediaLog.line("before manager=unavailable");return;}
-            auto current=manager.GetCurrentSession();
-            if(!current){mediaLog.line("before current=none");return;}
-            auto status=current.GetPlaybackInfo().PlaybackStatus();
-            mediaLog.line("before state=%s",statusName(status));
-            if(status==MediaStatus::Playing || status==MediaStatus::Paused || status==MediaStatus::Stopped){
-                original=current;
-                wasPlaying=status==MediaStatus::Playing;
-            }
-        }catch(const winrt::hresult_error& e){mediaException("capture",e);}
-    }
-    bool dispatch(const Entry& e){
-        if(e.kind==First){
-            capture();
-            if(original && wasPlaying){
-                try{
-                    auto source=original.SourceAppUserModelId();
-                    if(mute.begin(source.c_str())) return true;
-                }catch(const winrt::hresult_error& e){mediaException("audio-match",e);}
-            }
-            toggled=sendKey(1);
-            return toggled;
-        }
-        if(e.kind==Commit){
-            // A paused or unsupported player already received its one toggle on DOWN.
-            if(mute && original){
-                restore(original,false);
-                Sleep(35); // allow queued audio to drain before the fade-in
-            }
-            bool ok=mute.release();
-            clear();
-            return ok;
-        }
-        if(mute && (e.kind==Double || e.kind==Triple)){
-            if(!e.action){clear();return true;}
-            mediaLog.line("muted switch action=%s",actionName[e.action]);
-            bool sent=(e.action==2 || e.action==3)?skip(original,e.action):sendKey(e.action);
-            // Keep the tail of the old track silent until the player starts its transition.
-            auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(120);
-            if(sent && original) try{
-                while(std::chrono::steady_clock::now()<deadline){
-                    auto stateNow=original.GetPlaybackInfo().PlaybackStatus();
-                    if(stateNow!=MediaStatus::Playing || !manager.GetCurrentSession()) break;
-                    Sleep(5);
-                }
-            }catch(const winrt::hresult_error& e){mediaException("skip-transition",e);}
-            bool ok=mute.release();
-            clear();
-            return sent && ok;
-        }
-        if(!toggled || (e.kind!=Double && e.kind!=Triple) || (e.action!=2 && e.action!=3)){
-            clear();
-            return sendKey(e.action);
-        }
-        toggled=false;
-        auto target=std::exchange(original,nullptr);
-        mediaLog.line("switch action=%s target=%s restore=%s",actionName[e.action],
-            target?"original":"legacy",target?(wasPlaying?"Play":"Pause"):"undo-toggle");
-        return switchTrack(bool(target),wasPlaying,[]{return sendKey(1);},
-            [&]{return skip(target,e.action);},[&](bool play){restore(target,play);});
-    }
-    static bool skip(const MediaSession& target,int action){
-        if(!target) return sendKey(action);
-        bool sent=false;
-        try{
-            auto controls=target.GetPlaybackInfo().Controls();
-            bool next=action==2;
-            bool supported=next?controls.IsNextEnabled():controls.IsPreviousEnabled();
-            mediaLog.line("GSMTC action=%s supported=%d",actionName[action],supported);
-            if(supported){
-                auto op=next?target.TrySkipNextAsync():target.TrySkipPreviousAsync();
-                auto status=op.wait_for(std::chrono::milliseconds(400));
-                if(status==winrt::Windows::Foundation::AsyncStatus::Started)
-                    sent=true; // Never repeat a skip that may still complete.
-                else sent=op.GetResults();
-                mediaLog.line("GSMTC action=%s result=%s",actionName[action],
-                    status==winrt::Windows::Foundation::AsyncStatus::Started?"pending":sent?"true":"false");
-            }
-        }catch(const winrt::hresult_error& e){mediaException("skip",e);}
-        if(!sent){
-            if(!sendKey(action)) return false;
-            Sleep(45);
-        }
-        return true;
-    }
-    static void restore(const MediaSession& target,bool play){
-        using namespace std::chrono;
-        const auto start=steady_clock::now();
-        const auto deadline=start+milliseconds(150);
-        const auto desired=play?MediaStatus::Playing:MediaStatus::Paused;
-        try{
-            mediaLog.line("before skip: restore=%s",play?"Play":"Pause");
-            auto op=play?target.TryPlayAsync():target.TryPauseAsync();
-            bool resolved=false;
-            for(;;){
-                if(!resolved && op.Status()!=winrt::Windows::Foundation::AsyncStatus::Started){
-                    resolved=true;
-                    bool accepted=op.GetResults();
-                    mediaLog.line("restore result=%s",accepted?"true":"false");
-                    if(!accepted){
-                        auto status=target.GetPlaybackInfo().PlaybackStatus();
-                        if((play && status==MediaStatus::Paused) || (!play && status==MediaStatus::Playing)){
-                            mediaLog.line("restore fallback state=%s",statusName(status));
-                            sendKey(1);
-                        }
-                    }
-                }
-                auto current=target.GetPlaybackInfo().PlaybackStatus();
-                auto now=steady_clock::now();
-                if(current==desired || current==MediaStatus::Closed || now>=deadline){
-                    mediaLog.line("restore %s state=%s waited=%lldms",
-                        current==desired?"confirmed":current==MediaStatus::Closed?"closed":"timeout",
-                        statusName(current),duration_cast<milliseconds>(now-start).count());
-                    return;
-                }
-                std::this_thread::sleep_until(std::min(deadline,now+milliseconds(5)));
-            }
-        }catch(const winrt::hresult_error& e){mediaException("restore",e);}
-    }
-};
+    mediaLog.line("WM_APPCOMMAND action=%s error=%lu",actionName[action],error);
+    return error;
+}

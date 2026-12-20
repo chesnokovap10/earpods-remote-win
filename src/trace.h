@@ -22,7 +22,7 @@ void publish(){
     InterlockedIncrement(&shared->revision);
 }
 void record(Kind k,int held,double delay=0){
-    int action=k==First?1:(k>=Single && k<=Hold)?button.cfg.v[k-Single]:0;
+    int action=(k>=Single && k<=Hold)?button.cfg.v[k-Single]:0;
     auto& e=state.ring[state.total++%64];
     e={ {},k,action,held,delay,GetTickCount64() };
     GetLocalTime(&e.time);
