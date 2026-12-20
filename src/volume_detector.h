@@ -215,7 +215,7 @@ struct Detector {
         nextRepeat = now + 150 * ms;
         return held;
     }
-    int64_t weakDown = -1;
+    int64_t weakDown = -1, lastRelease = -1;
     bool softHold = false;
     float weakLevel{};
     int classify(const Edge &edge, const Profile &profile) {
@@ -251,12 +251,14 @@ struct Detector {
                 off >= (softHold ? 0.47f : 0.62f) && off > on + 0.24f &&
                 amplitude >= 0.28f * weakLevel && amplitude <= 3.f * weakLevel &&
                 (edge.peak > 0 || edge.shift < 0);
+            lastRelease = edge.time;
             weakDown = -1;
             softHold = false;
             held = 0;
             return click ? -1 : 0;
         }
         if (held == key && off >= 0.62f && off > on) {
+            lastRelease = edge.time;
             held = 0;
             return 0;
         }
@@ -273,7 +275,9 @@ struct Detector {
                 if (distinct || (on >= 0.70f && on > off + 0.25f && amplitude >= 0.21f * press.level)) {
                     if (softHold && weakDown >= 0 && edge.time - weakDown < 500 * ms)
                         return 0;
-                    softHold = distinct;
+                    // A release can ring like a weak minus 32-62 ms later.
+                    // Still allow a quick click confirmed by its own release.
+                    softHold = distinct && (lastRelease < 0 || edge.time - lastRelease >= 80 * ms);
                     remaining = 0;
                     weakDown = edge.time;
                     weakLevel = amplitude;

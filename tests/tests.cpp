@@ -201,6 +201,23 @@ int main(){
         for(int i=0;i<50;i++) assert(soft.repeat((600+i*150)*pods::ms)==-1);
         assert(!pair(1,0,8050,quiet));
         assert(!soft.repeat(8100*pods::ms));
+        // A release transient must never turn into an unbounded minus gesture.
+        soft={};
+        assert(!pair(-0.91f,0.415f,100,-quiet));
+        assert(pair(1,0,177,quiet)==-1);
+        assert(!pair(-0.694f,0.720f,209,-58));
+        assert(!soft.repeat(709*pods::ms));
+        assert(!soft.repeat(859*pods::ms));
+        soft={};
+        assert(soft.classify(train.presses.front(),p)==1);
+        auto plusUp=train.releases.front();
+        assert(!soft.classify(plusUp,p));
+        int afterPlus=int(plusUp.time/pods::ms);
+        assert(!pair(-0.826f,0.564f,afterPlus+62,-185));
+        assert(!soft.repeat((afterPlus+562)*pods::ms));
+        assert(!pair(-0.826f,0.564f,afterPlus+900,-185));
+        assert(soft.repeat((afterPlus+1400)*pods::ms)==-1);
+        puts("Volume: 32 ms and 62 ms release transients do not trigger minus repeats OK");
         p.up.wave[0]=NAN;
         assert(!p.valid());
         puts("Volume: disabled by default, calibration, NCC, release, invalid profile OK");
