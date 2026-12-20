@@ -24,8 +24,15 @@
 #include "button.h"
 
 using std::wstring;
+#ifndef EARPODS_COMMIT
+#define EARPODS_COMMIT unknown
+#endif
+#define PODS_STRING_IMPL(x) #x
+#define PODS_STRING(x) PODS_STRING_IMPL(x)
+constexpr char buildCommit[]=PODS_STRING(EARPODS_COMMIT);
+
 constexpr auto taskPrefix=L"EarPodsRemote-";
-constexpr auto sectionName=L"Local\\EarPodsRemote.State.v4";
+constexpr auto sectionName=L"Local\\EarPodsRemote.State.v5";
 constexpr auto showName=L"Local\\EarPodsRemote.Menu.v4";
 constexpr auto stopName=L"Local\\EarPodsRemote.Stop.v4";
 constexpr auto regPath=L"SOFTWARE\\EarPodsRemote";
@@ -56,7 +63,7 @@ Settings settings(){
     Settings cfg;
     DWORD size=sizeof cfg;
     if(RegGetValueW(HKEY_CURRENT_USER,regPath,L"Settings",RRF_RT_REG_BINARY,nullptr,&cfg,&size)
-       || (size!=sizeof cfg && size!=sizeof cfg.v) || !cfg.valid()) return {};
+       || (size!=sizeof cfg && size!=offsetof(Settings,volume) && size!=sizeof cfg.v) || !cfg.valid()) return {};
     return cfg;
 }
 wstring driver(){
@@ -80,6 +87,7 @@ struct Entry {
     SYSTEMTIME time;
     Kind kind;
     int action,held;
+    bool fastPause;
     double delay;
     ULONGLONG created;
 };
@@ -90,6 +98,8 @@ struct State {
     GUID lastProvider;
     uint64_t total;
     Entry ring[64];
+    bool volumeReady;
+    unsigned volumeUp,volumeDown,repeats;
 };
 // Read-only snapshots for the status command.
 struct Shared { volatile LONG revision; State data; };

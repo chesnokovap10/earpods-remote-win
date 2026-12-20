@@ -20,16 +20,84 @@ bool pending(){
     return false;
 }
 HANDLE consoleOutput=nullptr, consoleInput=nullptr;
+// Compose a complete menu before touching the visible console buffer.
+struct MenuFrame {
+    COORD size{}, cursor{};
+    SMALL_RECT area{};
+    WORD attr=7;
+    SHORT selected=0;
+    CHAR_INFO blank{};
+    std::vector<CHAR_INFO> cells,previous;
+    bool active=false;
+    void begin(){
+        CONSOLE_SCREEN_BUFFER_INFO info{};
+        if(!GetConsoleScreenBufferInfo(consoleOutput,&info)) return;
+        area=info.srWindow;
+        size={SHORT(area.Right-area.Left+1),SHORT(area.Bottom-area.Top+1)};
+        cursor={};
+        attr=7;
+        selected=0;
+        blank.Char.UnicodeChar=L' ';
+        blank.Attributes=attr;
+        cells.assign(size_t(size.X)*size.Y,blank);
+        active=true;
+    }
+    void append(const wchar_t* text){
+        for(;*text;++text){
+            if(*text==L'\n'){cursor.X=0; ++cursor.Y; continue;}
+            if(cursor.X==size.X){cursor.X=0; ++cursor.Y;}
+            if(*text==L'›') selected=cursor.Y;
+            if(size_t(cursor.Y)*size.X>=cells.size())
+                cells.resize(size_t(cursor.Y+1)*size.X,blank);
+            auto& cell=cells[size_t(cursor.Y)*size.X+cursor.X++];
+            cell.Char.UnicodeChar=*text;
+            cell.Attributes=attr;
+        }
+    }
+    void show(){
+        if(!active) return;
+        active=false;
+        // Scroll small windows just enough to keep the highlighted item visible.
+        auto offset=std::max(0,selected-size.Y+1)*size.X;
+        auto visible=cells.data()+offset;
+        previous.resize(size_t(size.X)*size.Y);
+        auto rect=area;
+        int first=0,last=size.Y-1;
+        if(ReadConsoleOutputW(consoleOutput,previous.data(),size,{},&rect) &&
+           rect.Right==area.Right && rect.Bottom==area.Bottom){
+            auto same=[&](int row){
+                return !memcmp(visible+row*size.X,previous.data()+row*size.X,
+                               size.X*sizeof(CHAR_INFO));
+            };
+            while(first<=last && same(first)) ++first;
+            while(last>=first && same(last)) --last;
+        }
+        if(first<=last){
+            rect=area;
+            rect.Top=SHORT(area.Top+first);
+            rect.Bottom=SHORT(area.Top+last);
+            WriteConsoleOutputW(consoleOutput,visible,size,{0,SHORT(first)},&rect);
+        }
+        // Subsequent prompts use the normal console stream.
+        SetConsoleCursorPosition(consoleOutput,{area.Left,SHORT(std::min<int>(area.Bottom,area.Top+cursor.Y))});
+        SetConsoleTextAttribute(consoleOutput,attr);
+    }
+} menuFrame;
+
 void consolePrint(const wchar_t* format,...){
     wchar_t buffer[2048]{};
     va_list args;
     va_start(args,format);
     _vsnwprintf_s(buffer,_countof(buffer),_TRUNCATE,format,args);
     va_end(args);
+    if(menuFrame.active){menuFrame.append(buffer);return;}
     DWORD written=0;
     WriteConsoleW(consoleOutput,buffer,DWORD(wcslen(buffer)),&written,nullptr);
 }
-void color(WORD c=7){SetConsoleTextAttribute(consoleOutput,c);}
+void color(WORD c=7){
+    if(menuFrame.active) menuFrame.attr=c;
+    else SetConsoleTextAttribute(consoleOutput,c);
+}
 void clear(){
     CONSOLE_SCREEN_BUFFER_INFO info{};
     if(!GetConsoleScreenBufferInfo(consoleOutput,&info)) return;
@@ -67,15 +135,18 @@ void pauseMenu(DWORD error=0){
     }
     color(8); consolePrint(L"\n  Нажмите любую клавишу..."); key();
 }
-void header(){
-    clear(); color(11);
-    consolePrint(L"\n  EarPods Remote    /    0.3.7\n\n"); color();
+void header(bool buffered=false){
+    if(buffered) menuFrame.begin();
+    if(!menuFrame.active) clear();
+    color(11);
+    consolePrint(L"\n  EarPods Remote    /    %hs\n\n",buildCommit); color();
 }
 void showStatus(bool enabled,HRESULT hr){
     color(running?10:7);
     consolePrint(L"  Слушатель    %ls\n",running?L"Запущен":L"Остановлен");
     color();
     consolePrint(L"  Автозапуск   %ls\n",FAILED(hr)?L"Планировщик недоступен":enabled?L"Включён":L"Отключён");
+    if(pods::status!=pods::Status::off) consolePrint(L"  Громкость ±  %ls\n",pods::description());
     auto ver=driver();
     consolePrint(L"  Realtek      %ls\n",ver.empty()?L"ALC294 не найден":ver.c_str());
     color(14);
@@ -117,33 +188,51 @@ void monitor(){
 void edit(){
     Settings c=settings(); int i=0;
     const wchar_t* labels[]={L"Один клик",L"Два клика",L"Три клика",L"Удержание",L"Интервал кликов",
-        L"Порог удержания",L"Антидребезг",L"Интервал ETW",L"Логирование",L"Сохранить",L"Значения по умолчанию",L"Назад"};
+        L"Порог удержания",L"Антидребезг",L"Интервал ETW",L"Логирование",L"Громкость ± (микрофон)",L"Сохранить",L"Значения по умолчанию",L"Назад"};
     for(;;){
-        header();
-        for(int j=0;j<12;j++){
+        header(true);
+        for(int j=0;j<13;j++){
             color(i==j?11:7);
             consolePrint(L"  %lc %-25ls",i==j?L'›':L' ',labels[j]);
             if(j<4) consolePrint(L"  %ls",actions[c.v[j]]);
             else if(j<8) consolePrint(L"  %d мс",c.v[j]);
+            else if(j==9) consolePrint(L"  %ls",c.volume?L"Вкл":L"Выкл");
             else if(j==8) consolePrint(L"  %ls",c.logging?L"Вкл":L"Выкл");
             consolePrint(L"\n");
         }
+        if(i==9 || c.volume){
+            color(14);
+            consolePrint(L"  Программа занимает вход гарнитуры и получает звук даже при MUTE.\n"
+                         L"  Другие приложения не смогут открыть микрофон EarPods.\n");
+        }
         color(8); consolePrint(L"\n  ↑↓ Выбор    ←→ Изменить    Enter Принять    Esc Отмена\n");
+        menuFrame.show();
         int k=key();
-        if(k==27 || (k==13 && i==11)) return;
-        if(k==upKey) i=(i+11)%12;
-        if(k==downKey) i=(i+1)%12;
+        if(k==27 || (k==13 && i==12)) return;
+        if(k==upKey) i=(i+12)%13;
+        if(k==downKey) i=(i+1)%13;
         if(i<8 && (k==leftKey || k==rightKey || k==13)){
             c.v[i]+=(k==leftKey?-1:1)*c.step[i];
             if(c.v[i]>c.hi[i]) c.v[i]=c.lo[i];
             if(c.v[i]<c.lo[i]) c.v[i]=c.hi[i];
         }
         if(i==8 && (k==leftKey || k==rightKey || k==13)) c.logging=!c.logging;
-        if(k==13 && i==10) c={};
-        if(k==13 && i==9){
+        if(i==9 && (k==leftKey || k==rightKey || k==13)) c.volume=!c.volume;
+        if(k==13 && i==11) c={};
+        if(k==13 && i==10){
+            if(c.volume){
+                pods::Profile profile{};
+                if(!pods::load(profile)){
+                    consolePrint(L"  Нет корректного профиля %ls\\volume.bin\n",folder().c_str());
+                    pauseMenu(ERROR_INVALID_DATA);continue;
+                }
+                if(driver()!=L"6.0.9888.1"){pauseMenu(ERROR_NOT_SUPPORTED);continue;}
+            }
+            bool changed=c.volume!=settings().volume;
             auto rc=saveSettings(c);
             if(!rc && running){
                 loggingEnabled=c.logging!=0;
+                if(changed) pods::configure(c.volume!=0);
                 SetEvent(wake);
                 SetEvent(refresh);
             }
@@ -162,7 +251,7 @@ void menu(){
     bool enabled=false;
     HRESULT hr=tasks.status(enabled);
     while(WaitForSingleObject(shutdownEvent,0)==WAIT_TIMEOUT){
-        header(); showStatus(enabled,hr);
+        header(true); showStatus(enabled,hr);
         bool allowed[]={!enabled,enabled,!running,running,running,true,running,true,true,true};
         if(!allowed[i]) i=running?6:2;
         consolePrint(L"\n");
@@ -172,6 +261,7 @@ void menu(){
         }
         color(7); consolePrint(L"\n  ↑↓ Выбор    Enter Выполнить    Esc Закрыть меню\n");
 
+        menuFrame.show();
         int k=key();
         if(k==27 || (k==13 && i==8)) return;
         if(k==upKey || k==downKey){
@@ -247,7 +337,10 @@ void openMenu(){
         SetConsoleTitleW(L"EarPods Remote");
         if(auto window=GetConsoleWindow()){
             if(auto sys=GetSystemMenu(window,FALSE)) DeleteMenu(sys,SC_CLOSE,MF_BYCOMMAND);
+            // The first ShowWindow can inherit SW_HIDE from the background launcher.
             ShowWindow(window,SW_SHOW);
+            if(!IsWindowVisible(window) || IsIconic(window))
+                ShowWindow(window,SW_RESTORE);
             SetForegroundWindow(window);
         }
         CONSOLE_CURSOR_INFO cursor{20,FALSE};
@@ -354,8 +447,12 @@ int wmain(int argc,wchar_t**argv){
         Mapping m; State s{};
         bool ok=m.read(s),enabled=false;
         auto hr=scheduler.status(enabled);
-        printf("driver=%ls pending=%d autostart=%d taskError=%08lX PID=%lu mapped=%d ETW=%d error=%lu mediaError=%lu presses=%lu lost=%lu logging=%d\n",
-            driver().c_str(),pending(),enabled,(unsigned long)hr,s.pid,ok,s.active,s.error,s.mediaError,s.presses,s.lost,settings().logging);
+        printf("exeCommit=%s ",buildCommit);
+        printf("driver=%ls pending=%d autostart=%d taskError=%08lX PID=%lu mapped=%d ETW=%d error=%lu mediaError=%lu presses=%lu lost=%lu logging=%d volume=%d\n",
+            driver().c_str(),pending(),enabled,(unsigned long)hr,s.pid,ok,s.active,s.error,s.mediaError,s.presses,s.lost,settings().logging,settings().volume);
+        if(ok && settings().volume)
+            printf("volumeReady=%d upSteps=%u downSteps=%u repeats=%u\n",
+                   s.volumeReady,s.volumeUp,s.volumeDown,s.repeats);
         if(s.candidates){
             wchar_t guid[40]; StringFromGUID2(s.lastProvider,guid,40);
             printf("candidates=%u provider=%ls id=%u value=%08X\n",s.candidates,guid,s.lastId,s.lastValue);

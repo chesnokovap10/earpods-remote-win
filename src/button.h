@@ -6,13 +6,14 @@
 struct Settings {
     // single, double, triple, hold, gap, hold threshold, debounce, flush
     int v[8]{1,2,3,0,300,600,20,5};
-    int logging=0; // Older settings contain just v[].
+    int logging=0;
+    int volume=0;
     static constexpr int lo[]{0,0,0,0,100,300,0,1};
     static constexpr int hi[]{4,4,4,4,800,2000,50,50};
     static constexpr int step[]{1,1,1,1,10,50,5,1};
     bool valid() const {
         for(int i=0;i<8;i++) if(v[i]<lo[i] || v[i]>hi[i]) return false;
-        return logging==0 || logging==1;
+        return (logging==0 || logging==1) && (volume==0 || volume==1);
     }
 };
 

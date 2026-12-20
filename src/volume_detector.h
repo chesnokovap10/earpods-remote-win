@@ -1,0 +1,295 @@
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <vector>
+
+namespace pods {
+constexpr int ms = 48, length = 12 * ms, lag = ms;
+using Wave = std::array<float, length>;
+struct Edge {
+    int64_t time{};
+    float peak{}, shift{};
+    std::array<float, length + 2 * lag> wave{};
+};
+struct Pattern {
+    Wave wave{};
+    float level{}, shift{};
+};
+struct Profile {
+    uint32_t version = 0x45505201;
+    Pattern up, upRelease, down, downRelease;
+    bool valid() const {
+        if (version != 0x45505201 || !(up.level > down.level * 3))
+            return false;
+        for (auto p : {&up, &upRelease, &down, &downRelease}) {
+            double power = 0;
+            for (float x : p->wave)
+                power += x * x;
+            if (!(power > 0.99 && power < 1.01 && p->level > 0 && p->level < 65536 &&
+                  std::isfinite(p->shift)))
+                return false;
+        }
+        return true;
+    }
+};
+
+// Stereo 48 kHz PCM input, one channel. Butterworth low-pass, 2 kHz.
+struct FrontEnd {
+    std::array<float, 2048> ring{};
+    double z1{}, z2{};
+    int64_t clock{}, pos{};
+    float peak{};
+    static constexpr float threshold = 30.f;
+    float at(int64_t i) const { return ring[i & 2047]; }
+    template <class F> void push(float sample, F &&emit) {
+        double v = 0.01440144035 * sample + z1;
+        z1 = 0.02880288069 * sample + 1.632993162 * v + z2;
+        z2 = 0.01440144035 * sample - 0.6905989232 * v;
+        float value = static_cast<float>(v);
+        ring[clock & 2047] = value;
+        if (clock >= 20 * ms && std::abs(value) > std::max(threshold, std::abs(peak))) {
+            peak = value;
+            pos = clock;
+        }
+        if (peak && clock - pos >= 12 * ms) {
+            Edge edge{};
+            edge.time = pos;
+            float base = 0;
+            for (int i = -20 * ms; i < -2 * ms; i++)
+                base += at(pos + i);
+            base /= 18 * ms;
+            edge.peak = peak - base;
+            for (int i = 0; i < length + 2 * lag; i++)
+                edge.wave[i] = at(pos + i - 2 * ms) - base;
+            for (int i = 3 * ms; i < 8 * ms; i++)
+                edge.shift += at(pos + i) - base;
+            edge.shift /= 5 * ms;
+            peak = 0;
+            emit(edge);
+        }
+        ++clock;
+    }
+};
+
+struct Match {
+    float score = -1;
+    int offset = lag;
+};
+inline Match match(const Edge &edge, const Pattern &pattern) {
+    Match best;
+    for (int start = 0; start <= lag * 2; start++) {
+        double dot = 0, power = 0;
+        for (int i = 0; i < length; i++) {
+            double x = edge.wave[start + i];
+            dot += x * pattern.wave[i];
+            power += x * x;
+        }
+        if (power <= 0)
+            continue;
+        float score = static_cast<float>(dot / std::sqrt(power));
+        if (score > best.score)
+            best = {score, start};
+    }
+    return best;
+}
+inline void normalize(Wave &w) {
+    double p = 0;
+    for (float x : w)
+        p += x * x;
+    if (p > 0)
+        for (float &x : w)
+            x /= static_cast<float>(std::sqrt(p));
+}
+inline Pattern seed(const Edge &e) {
+    Pattern p{};
+    std::copy_n(e.wave.begin() + lag, length, p.wave.begin());
+    normalize(p.wave);
+    return p;
+}
+inline float median(std::vector<float> v) {
+    if (v.empty())
+        return 0;
+    std::sort(v.begin(), v.end());
+    return v[v.size() / 2];
+}
+// Align examples against the most common shape, excluding outliers.
+inline int learn(const std::vector<Edge> &examples, Pattern &result) {
+    Pattern ref{};
+    int best = 0;
+    for (const auto &e : examples) {
+        auto candidate = seed(e);
+        int votes = 0;
+        for (const auto &item : examples)
+            if (match(item, candidate).score >= 0.78f)
+                ++votes;
+        if (votes > best) {
+            best = votes;
+            ref = candidate;
+        }
+    }
+    result = {};
+    std::vector<float> levels, shifts;
+    for (const auto &e : examples) {
+        auto m = match(e, ref);
+        if (m.score < 0.78f)
+            continue;
+        Wave w{};
+        std::copy_n(e.wave.begin() + m.offset, length, w.begin());
+        normalize(w);
+        for (int i = 0; i < length; i++)
+            result.wave[i] += w[i];
+        levels.push_back(std::abs(e.peak));
+        shifts.push_back(e.shift);
+    }
+    normalize(result.wave);
+    result.level = median(levels);
+    result.shift = median(shifts);
+    return static_cast<int>(levels.size());
+}
+
+struct Training {
+    std::vector<Edge> presses, releases;
+    Edge pending{};
+    bool up;
+    explicit Training(bool plus) : up(plus) {}
+    void add(const Edge &edge) {
+        if (presses.size() >= 64)
+            return;
+        float level = std::abs(edge.peak);
+        if (level < (up ? 1400.f : 80.f) || (!up && level > 1400))
+            return;
+        int64_t dt = edge.time - pending.time;
+        if (pending.time && dt <= 300 * ms) {
+            if (dt < 60 * ms)
+                return;
+            float ratio = level / std::abs(pending.peak);
+            if (ratio >= 0.25f && ratio <= 4.f) {
+                presses.push_back(pending);
+                releases.push_back(edge);
+                pending = {};
+                return;
+            }
+        }
+        if (edge.peak < 0)
+            pending = edge;
+    }
+};
+
+inline float lowerVolumeStep(float level) {
+    // Snap to Windows' displayed percentage to avoid cumulative float drift.
+    return std::max(0.f, std::round(level * 100.f) - 2.f) / 100.f;
+}
+
+inline bool withinVolumeRange(int key, float level) {
+    return key > 0 ? level < 1.f : level > 0.f;
+}
+
+// Schedule repeats in capture time so a stalled stream cannot generate steps.
+struct Detector {
+    int held{};
+    int64_t since{}, nextRepeat{};
+    // A missed release must not keep sending commands indefinitely.
+    static constexpr int repeatLimit = 64;
+    int remaining{};
+    int repeat(int64_t now) {
+        if (softHold && weakDown >= 0 && now - weakDown >= 500 * ms) {
+            softHold = false;
+            since = weakDown;
+            weakDown = -1;
+            if (now - since > 650 * ms)
+                return 0;
+            held = -1;
+            nextRepeat = now + 150 * ms;
+            remaining = repeatLimit - 1;
+            return -1;
+        }
+        if (!held || !remaining || now < nextRepeat)
+            return 0;
+        if (now - since >= 12000 * ms) {
+            remaining = 0;
+            return 0;
+        }
+        --remaining;
+        nextRepeat = now + 150 * ms;
+        return held;
+    }
+    int64_t weakDown = -1;
+    bool softHold = false;
+    float weakLevel{};
+    int classify(const Edge &edge, const Profile &profile) {
+        const float amplitude = std::abs(edge.peak);
+        // A plus release is loud. For minus, compare the shape below:
+        // ordinary background peaks can be as loud as a minus release.
+        if (held && edge.time - since >= 25 * ms && amplitude >= profile.up.level * 0.12f)
+            remaining = 0;
+        const bool up = amplitude > std::sqrt(profile.up.level * profile.down.level);
+        const auto &press = up ? profile.up : profile.down;
+        const auto &release = up ? profile.upRelease : profile.downRelease;
+        // Quiet minus clicks can have a release below 35% of the reference.
+        if (weakDown >= 0 && edge.time - weakDown > (softHold ? 650 : 300) * ms)
+            weakDown = -1;
+        if (amplitude < (up ? 0.35f : 0.11f) * press.level || amplitude > 3.f * press.level)
+            return 0;
+        const auto elapsed = edge.time - since;
+        if (held && elapsed < 25 * ms)
+            return 0;
+        const int key = up ? 1 : -1;
+        float on = match(edge, press).score, off = match(edge, release).score;
+        if (held == -1 && !up && ((off >= 0.49f && off > on) ||
+            (edge.peak > 0 && amplitude >= 0.55f * release.level)))
+            remaining = 0;
+        if (held && elapsed < 50 * ms)
+            return 0;
+        // A release before the repeat deadline must cancel the pending hold,
+        // even if the click is too long to pass the short-click filter.
+        if (!up && weakDown >= 0 && edge.time - weakDown >= 40 * ms &&
+            off >= 0.45f && off > on) {
+            auto duration = edge.time - weakDown;
+            bool click = duration >= 60 * ms && duration <= 300 * ms &&
+                off >= (softHold ? 0.47f : 0.62f) && off > on + 0.24f &&
+                amplitude >= 0.28f * weakLevel && amplitude <= 3.f * weakLevel &&
+                (edge.peak > 0 || edge.shift < 0);
+            weakDown = -1;
+            softHold = false;
+            held = 0;
+            return click ? -1 : 0;
+        }
+        if (held == key && off >= 0.62f && off > on) {
+            held = 0;
+            return 0;
+        }
+        if (edge.peak >= 0 || off >= on || (held == key && elapsed < 160 * ms))
+            return 0;
+        if (!up) {
+            bool uncertainShift = press.shift * release.shift < 0 &&
+                edge.shift * press.shift < 0 && std::abs(edge.shift) > 0.25f * std::abs(release.shift);
+            if (on < 0.85f || (on < 0.92f && uncertainShift) || amplitude < 0.35f * press.level) {
+                // Normalize against the release score, not a narrow amplitude band.
+                // The same remote produced peaks from 53 to 235 at different gains.
+                bool distinct = on >= 0.66f && on > off + 0.28f &&
+                                amplitude >= 0.17f * press.level;
+                if (distinct || (on >= 0.70f && on > off + 0.25f && amplitude >= 0.21f * press.level)) {
+                    if (softHold && weakDown >= 0 && edge.time - weakDown < 500 * ms)
+                        return 0;
+                    softHold = distinct;
+                    remaining = 0;
+                    weakDown = edge.time;
+                    weakLevel = amplitude;
+                }
+                return 0;
+            }
+        } else if (on < 0.85f) {
+            return 0;
+        }
+        weakDown = -1;
+        softHold = false;
+        held = key;
+        since = edge.time;
+        nextRepeat = since + 500 * ms;
+        remaining = repeatLimit;
+        return key;
+    }
+};
+} // namespace pods

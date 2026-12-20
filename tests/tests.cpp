@@ -1,8 +1,47 @@
+#include "session_audio.h"
 #include "trace.h"
+#include "volume_detector.h"
 #include <cassert>
 #include <cstdio>
 #include <vector>
+struct FakeVolume final : IChannelAudioVolume {
+    float levels[2]{0.8f,0.3f};
+    std::vector<float> history;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID,void**) override{return E_NOINTERFACE;}
+    ULONG STDMETHODCALLTYPE AddRef() override{return 2;}
+    ULONG STDMETHODCALLTYPE Release() override{return 1;}
+    HRESULT STDMETHODCALLTYPE GetChannelCount(UINT* n) override{*n=2;return S_OK;}
+    HRESULT STDMETHODCALLTYPE SetChannelVolume(UINT,float,LPCGUID) override{return E_FAIL;}
+    HRESULT STDMETHODCALLTYPE GetChannelVolume(UINT,float*) override{return E_FAIL;}
+    HRESULT STDMETHODCALLTYPE SetAllVolumes(UINT n,const float* v,LPCGUID) override{
+        assert(n==2); std::copy_n(v,n,levels);history.push_back(v[0]);return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetAllVolumes(UINT n,float* v) override{
+        assert(n==2);std::copy_n(levels,n,v);return S_OK;
+    }
+};
 int main(){
+    FakeVolume fake;
+    winrt::com_ptr<IChannelAudioVolume> volume;
+    volume.copy_from(&fake);
+    {
+        SessionFade m;
+        assert(!m.acquire({}));
+        assert(m.acquire(volume) && fake.levels[0]==0 && fake.levels[1]==0);
+        assert(fake.history.size()==15 && std::is_sorted(fake.history.rbegin(),fake.history.rend()));
+        assert(m.release() && m.release());
+        assert(fake.history.size()==25 && std::is_sorted(fake.history.begin()+15,fake.history.end()));
+        assert(fake.levels[0]==0.8f && fake.levels[1]==0.3f);
+        assert(m.acquire(volume));
+        m.since=GetTickCount64()-2100;
+        m.expire(); assert(!m && fake.levels[0]==0.8f);
+        assert(m.acquire(volume));
+        fake.levels[0]=0.5f; fake.levels[1]=0.25f;
+        assert(m.release() && fake.levels[0]==0.5f && fake.levels[1]==0.25f);
+        assert(m.acquire(volume));
+    }
+    assert(fake.levels[0]==0.5f && fake.levels[1]==0.25f);
+    puts("Smooth fade: monotonic, balance, timeout, external change, cleanup OK");
     LARGE_INTEGER rate; QueryPerformanceFrequency(&rate); freq=rate.QuadPart;
     EVENT_RECORD ev{};
     unsigned payload[2]={32,0x0400000d};
@@ -18,6 +57,7 @@ int main(){
     onEvent(&ev); assert(state.total==0);
     ev.UserDataLength=sizeof payload;
     onEvent(&ev); assert(state.presses==1);
+    assert(state.ring[0].fastPause);
     payload[1]=0x0c000005;
     onEvent(&ev); assert(button.down<0);
     h.ProviderId=msg82;
@@ -25,9 +65,146 @@ int main(){
     onEvent(&ev); assert(state.presses==1);
     h.EventDescriptor.Id=53;
     onEvent(&ev); assert(state.presses==2);
+    button.count=1;
+    record(Down,0);
+    assert(!state.ring[(state.total-1)%64].fastPause);
+    button.reset();
+    button.cfg.v[0]=2;
+    record(Down,0);
+    assert(!state.ring[(state.total-1)%64].fastPause);
+    button.cfg=Settings{};
     puts("Synthetic WPP filters: 9882 / 9888 / malformed / unplug OK");
     Settings defaults;
-    assert(defaults.valid() && defaults.logging==0);
+    assert(defaults.valid() && defaults.logging==0 && defaults.volume==0);
+    static_assert(offsetof(Settings,volume)==36);
+    defaults.volume=1; assert(defaults.valid());
+    defaults.volume=2; assert(!defaults.valid()); defaults.volume=0;
+    {
+        pods::Profile p{};
+        assert(!p.valid());
+        pods::FrontEnd input;
+        pods::Training train(true);
+        for(int i=0;i<48000;i++){
+            int t=i%12000;
+            float sample=(t>=2000 && t<2020)?-6000.f:(t>=8000 && t<8020)?6000.f:0.f;
+            input.push(sample,[&](auto& e){train.add(e);});
+        }
+        assert(train.presses.size()==4 && train.releases.size()==4);
+        assert(pods::learn(train.presses,p.up)==4);
+        assert(pods::learn(train.releases,p.upRelease)==4);
+        p.down=p.up; p.downRelease=p.upRelease;
+        p.down.level/=25; p.downRelease.level/=25;
+        assert(p.valid());
+        pods::Detector d;
+        auto edge=train.presses.front();
+        assert(d.classify(edge,p)==1);
+        assert(d.classify(edge,p)==0);
+        assert(d.classify(train.releases.front(),p)==0);
+        assert(d.repeat(edge.time+600*pods::ms)==0);
+        for(int percent=0;percent<=100;++percent)
+            assert(pods::lowerVolumeStep(percent/100.f)==std::max(0,percent-2)/100.f);
+        float outputLevel=0.58f;
+        for(int percent=56;percent>=0;percent-=2){
+            outputLevel=pods::lowerVolumeStep(outputLevel);
+            assert(outputLevel==percent/100.f);
+        }
+        puts("Volume down: fixed 2 point steps, 58 to 0, odd levels and floor OK");
+        assert(!pods::withinVolumeRange(1,1.f) && pods::withinVolumeRange(-1,1.f));
+        assert(!pods::withinVolumeRange(-1,0.f) && pods::withinVolumeRange(1,0.f));
+        for(int key:{1,-1}){
+            assert(pods::withinVolumeRange(key,0.5f));
+            pods::Detector hold;
+            auto start=train.presses.front(),stop=train.releases.front();
+            if(key<0){start.peak/=25;stop.peak/=25;}
+            auto at=[&](int t){return start.time+t*pods::ms;};
+            assert(hold.classify(start,p)==key);
+            if(key<0){
+                auto noise=start;
+                noise.time=at(90); noise.peak=76; noise.wave.fill(0);
+                assert(!hold.classify(noise,p));
+            }
+            assert(!hold.repeat(at(499)) && hold.repeat(at(500))==key);
+            assert(!hold.repeat(at(649)) && hold.repeat(at(650))==key);
+            stop.time=at(720);
+            assert(!hold.classify(stop,p) && !hold.repeat(at(800)));
+            hold={}; hold.classify(start,p);
+            for(int i=0;i<50;i++) assert(hold.repeat(at(500+i*150))==key);
+            stop.time=at(7950);
+            assert(!hold.classify(stop,p) && !hold.repeat(at(8000)));
+            hold={}; hold.classify(start,p);
+            for(int i=0;i<64;i++) assert(hold.repeat(at(500+i*150))==key);
+            assert(!hold.repeat(at(10100)));
+            hold={}; hold.classify(start,p);
+            assert(hold.repeat(at(900))==key && !hold.repeat(at(901)));
+            assert(!hold.repeat(at(12000)));
+            hold={}; hold.classify(start,p);
+            stop.wave.fill(0); stop.time=at(80);
+            assert(!hold.classify(stop,p) && !hold.repeat(at(500)));
+        }
+        puts("Volume hold: both directions, release, ambiguous edge, cap, no catch-up OK");
+        edge.time+=12000;
+        edge.peak/=25;
+        assert(d.classify(edge,p)==-1);
+        edge.time+=12000;
+        edge.wave.fill(0);
+        assert(d.classify(edge,p)==0);
+        // A marginal minus must wait for a matching release and fire once.
+        pods::Detector soft;
+        auto pair=[&](float a,float b,int t,float level,float shift=0){
+            pods::Edge e{};
+            e.time=t*pods::ms;
+            e.peak=level;
+            e.shift=shift;
+            e.wave[pods::lag]=a;
+            e.wave[pods::lag+200]=b;
+            return soft.classify(e,p);
+        };
+        p.down.wave.fill(0); p.down.wave[0]=-1;
+        p.downRelease.wave.fill(0); p.downRelease.wave[0]=1;
+        assert(pair(-0.8f,0.6f,10,-125)==0);
+        assert(pair(1,0,120,76)==-1);
+        assert(pair(1,0,160,76)==0);
+        assert(pair(-0.8f,0.6f,500,-125)==0);
+        assert(pair(1,0,810,76)==0);
+        assert(pair(-0.758f,0.652f,1100,-111)==0);
+        assert(pair(0.635f,0.773f,1236,117)==-1);
+        assert(pair(-0.84f,0.543f,1500,-129)==0);
+        assert(pair(0.665f,0.747f,1631,-196,-6.40f)==-1);
+        assert(pair(-0.8f,0.6f,1800,-125)==0);
+        assert(pair(0.3f,0.95f,1920,105)==0);
+        soft={};
+        const float quiet=0.31f*p.down.level;
+        assert(pair(-0.70f,0.714f,2000,-quiet)==0);
+        assert(pair(1,0,2110,quiet)==-1);
+        assert(!soft.repeat(2500*pods::ms));
+        assert(pair(-0.70f,0.714f,3000,-quiet)==0);
+        assert(!soft.repeat(3499*pods::ms));
+        assert(soft.repeat(3500*pods::ms)==-1);
+        assert(soft.repeat(3650*pods::ms)==-1);
+        assert(!pair(1,0,3700,quiet));
+        assert(!soft.repeat(4000*pods::ms));
+        for(float level:{53.f,76.f,111.f,175.f,235.f}){
+            soft={};
+            assert(!pair(-0.75f,0.661f,100,-level));
+            assert(!pair(0.25f,0.968f,220,40)); // background, not release
+            assert(!soft.repeat(599*pods::ms));
+            assert(soft.repeat(600*pods::ms)==-1);
+            assert(!pair(1,0,690,level));
+            assert(!soft.repeat(750*pods::ms));
+            soft={};
+            assert(!pair(-0.75f,0.661f,100,-level));
+            assert(!pair(1,0,420,level));
+            assert(!soft.repeat(600*pods::ms));
+        }
+        soft={};
+        assert(!pair(-0.70f,0.714f,100,-quiet));
+        for(int i=0;i<50;i++) assert(soft.repeat((600+i*150)*pods::ms)==-1);
+        assert(!pair(1,0,8050,quiet));
+        assert(!soft.repeat(8100*pods::ms));
+        p.up.wave[0]=NAN;
+        assert(!p.valid());
+        puts("Volume: disabled by default, calibration, NCC, release, invalid profile OK");
+    }
     defaults.logging=1; assert(defaults.valid());
     defaults.logging=2; assert(!defaults.valid());
     Button b;

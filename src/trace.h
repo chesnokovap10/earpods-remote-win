@@ -24,11 +24,12 @@ void publish(){
 void record(Kind k,int held,double delay=0){
     int action=(k>=Single && k<=Hold)?button.cfg.v[k-Single]:0;
     auto& e=state.ring[state.total++%64];
-    e={ {},k,action,held,delay,GetTickCount64() };
+    bool fastPause=k==Down && button.count==0 && button.cfg.v[0]==1;
+    e={ {},k,action,held,fastPause,delay,GetTickCount64() };
     GetLocalTime(&e.time);
     if(k==Down) state.presses++;
     publish();
-    if(wake && k!=Down) SetEvent(wake);
+    if(wake) SetEvent(wake);
 }
 void cancelClicks(){
     button.reset();
