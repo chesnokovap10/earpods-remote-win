@@ -502,6 +502,34 @@ int main(){
         assert(!sharedDetector.repeat(5750*pods::ms));
         assert(!sample(9000,25,-.366f,.775f,.403f));
         puts("UNMUTE: five confirmed minus pairs, no repeats on quiet noise OK");
+        // UNMUTE 23:53:55.888: two small intervening peaks, then a
+        // release with a clearer short-window than full-window score.
+        sharedDetector={};
+        assert(!sample(100,-35,.933f,-.333f,0));
+        assert(!sample(162,-9,.612f,-.254f,0));
+        assert(!sample(210,-10,.505f,.220f,0));
+        assert(sample(272,25,-.240f,.595f,.656f)==-1);
+        assert(!sample(289,109,.225f,.335f,.527f));
+        assert(!sharedDetector.repeat(700*pods::ms));
+        assert(!sample(800,21,.184f,.827f,0));
+        assert(!sample(1000,-51,.169f,.436f,.647f));
+        assert(!sample(2008,23,.085f,.710f,.808f));
+        // A faint onset needs a matching core and a clear positive release.
+        assert(!sample(2300,-19,.87f,.1f,.81f));
+        assert(sample(2420,21,.085f,.710f,.808f)==-1);
+        assert(!sample(2600,-19,.87f,.1f,.81f));
+        assert(!sample(2720,21,.085f,.710f,.3f));
+        assert(!sharedDetector.repeat(3200*pods::ms));
+        assert(!sample(3500,-19,.87f,.1f,.2f));
+        assert(!sample(3620,21,.085f,.710f,.808f));
+        sharedDetector={};
+        assert(!sample(100,-42,.620f,.066f,.966f));
+        assert(!sharedDetector.repeat(600*pods::ms));
+        assert(!sample(1581,30,.709f,.402f,.837f));
+        assert(sample(1597,30,.394f,.589f,.863f)==-1);
+        assert(!sample(1613,30,.394f,.589f,.863f));
+        assert(!sharedDetector.repeat(2100*pods::ms));
+        puts("UNMUTE: missed 172 ms minus, split release, faint pairs and orphan releases OK");
         // An isolated impulse caused nine down steps in the shared stream.
         for(float score : {.637f,.920f,1.f}) {
             sharedDetector={};

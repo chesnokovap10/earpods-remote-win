@@ -49,7 +49,9 @@ struct SharedDetector {
     int64_t weakDown = -1, lastRelease = -1, plusReleased = -1;
     int64_t since{}, nextRepeat{};
     float weakLevel{};
-    float trigger() const { return weakDown >= 0 ? 10.f : 22.f; }
+    // Shared RAW is scaled before filtering. Keep quiet onsets visible
+    // even when the head of the pulse is below the old 22-unit gate.
+    float trigger() const { return weakDown >= 0 ? 10.f : 14.f; }
     int repeat(int64_t now) {
         if (weakDown >= 0 && now - weakDown > 3500 * ms)
             weakDown = -1;
@@ -109,6 +111,11 @@ struct SharedDetector {
                 lastRelease = edge.time;
                 return -1;
             }
+            // A release may split into two peaks one audio packet apart.
+            // Retain a possible first lobe until the second arrives.
+            if (quiet && edge.peak > 0 && amplitude <= 1.7f * weakLevel &&
+                core >= 0.75f && on > off && off >= 0.35f)
+                return 0;
             if (quiet && dt < 300 * ms && edge.peak > 0 && core < 0.55f)
                 return 0;
             weakDown = -1;
@@ -117,19 +124,26 @@ struct SharedDetector {
         // presses after input gain changes. Let one compensate for the other
         // only when the release will be checked against both templates.
         const bool quiet = amplitude < 0.25f * level;
-        const bool strong = on >= 0.63f && on > off + 0.45f && core >= 0.70f;
+        const bool clearCore = core >= 0.90f && on >= 0.60f && on > off + 0.50f;
+        const bool strong = clearCore || (on >= 0.63f && on > off + 0.45f && core >= 0.70f);
         const bool tentative = on >= 0.65f && on > off + 0.30f &&
                                core >= 0.50f && (on + core) * 0.5f >= 0.68f;
         // With a noisy tail coreMatch can be zero. Keep the candidate
         // pending only; it cannot emit a step without a distinct release.
         const bool fullMatch = on >= 0.75f && on > off + 0.5f;
         const bool press = quiet ? (strong || tentative || fullMatch) : (on >= 0.52f && on > off + 0.08f);
-        if (edge.peak < 0 && amplitude >= 0.10f * level && amplitude <= 1.5f * level && press &&
+        // Below 10% of calibration require two convincing waveforms.
+        const bool faint = amplitude < 0.10f * level;
+        if (faint && !(fullMatch && core >= 0.70f))
+            return 0;
+        if (edge.peak < 0 && amplitude >= 0.06f * level && amplitude <= 1.5f * level && press &&
             (plusReleased < 0 || edge.time - plusReleased >= 400 * ms) &&
             (lastRelease < 0 || edge.time - lastRelease >= 60 * ms)) {
-            requireClearRelease = quiet && !strong;
-            fullPress = fullMatch;
-            cleanPress = fullMatch && core >= 0.75f;
+            requireClearRelease = faint || (quiet && !strong);
+            fullPress = fullMatch && !faint;
+            // A noisy tail can zero the 2 ms score even when the entire
+            // 12 ms template matches. Still require a separate release.
+            cleanPress = !faint && (clearCore || (fullPress && (core >= 0.75f || on >= 0.90f)));
             weakDown = edge.time;
             weakLevel = amplitude;
         }
