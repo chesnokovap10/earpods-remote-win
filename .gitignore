@@ -1,0 +1,10 @@
+/build/
+/research/
+/AGENTS.md
+/.vs/
+*.obj
+*.pdb
+*.exe
+*.log
+*.bak
+*.tmp
