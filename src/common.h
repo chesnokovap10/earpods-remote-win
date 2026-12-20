@@ -32,7 +32,7 @@ using std::wstring;
 constexpr char buildCommit[]="#" PODS_STRING(EARPODS_COMMIT);
 
 constexpr auto taskPrefix=L"EarPodsRemote-";
-constexpr auto sectionName=L"Local\\EarPodsRemote.State.v5";
+constexpr auto sectionName=L"Local\\EarPodsRemote.State.v6";
 constexpr auto showName=L"Local\\EarPodsRemote.Menu.v4";
 constexpr auto stopName=L"Local\\EarPodsRemote.Stop.v4";
 constexpr auto regPath=L"SOFTWARE\\EarPodsRemote";
@@ -97,7 +97,6 @@ struct State {
     unsigned candidates, lastValue, lastId;
     GUID lastProvider;
     uint64_t total;
-    Entry ring[64];
     bool volumeReady;
     unsigned char volumeMode;
     unsigned volumeUp,volumeDown,repeats;

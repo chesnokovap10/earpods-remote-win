@@ -26,7 +26,17 @@ inline const char *modeName(Status value) {
 inline std::atomic<Status> status{Status::off};
 inline std::jthread worker;
 inline std::atomic<bool> suspended{}, locked{};
-void traceEdge(const Edge &edge, const Profile &profile, int held, bool pending, int remaining, int key);
+// Compute the same two template scores once for recognition and diagnostics.
+struct EdgeScores {
+    bool plus;
+    float on, off;
+    EdgeScores(const Edge &edge, const Profile &p)
+        : plus(std::abs(edge.peak) > std::sqrt(p.up.level * p.down.level)),
+          on(match(edge, plus ? p.up : p.down).score),
+          off(match(edge, plus ? p.upRelease : p.downRelease).score) {}
+};
+void traceEdge(const Edge &edge, const Profile &profile, EdgeScores scores,
+               int held, bool pending, int remaining, int key);
 void traceShared(bool raw);
 void traceLower(float before, float target, long result);
 void traceStep(int key, bool repeat, unsigned sent, unsigned long error);

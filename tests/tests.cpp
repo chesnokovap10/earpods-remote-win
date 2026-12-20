@@ -99,13 +99,23 @@ int main(){
     onEvent(&ev); assert(state.total==0);
     ev.UserDataLength=sizeof payload;
     onEvent(&ev); assert(state.presses==1);
-    assert(state.ring[0].fastPause);
+    assert(playbackRing[0].fastPause);
     assert(history.total==1 && !history.ring[0].volume && history.ring[0].event.kind==Down);
     history.volume(1,false,false);
     history.volume(-1,true,true);
     assert(history.ring[1].volume==1 && !history.ring[1].repeat && !history.ring[1].sharedInput);
     assert(history.ring[2].volume==-1 && history.ring[2].repeat && history.ring[2].sharedInput);
     assert(state.total==1 && state.presses==1);
+    {
+        int ring[4]={4,5,2,3}, out[4]={-1,-1,-1,-1};
+        assert(copyPending(ring,out,6,6)==6);
+        for(int x:out) assert(x==-1);
+        assert(copyPending(ring,out,3,6)==3);
+        assert(out[3]==3 && out[0]==4 && out[1]==5 && out[2]==-1);
+        assert(copyPending(ring,out,0,6)==2 && out[2]==2);
+        printf("History: idle, wrap, overflow OK. Status %zu bytes, queue %zu bytes\n",
+               sizeof(State),sizeof(playbackRing));
+    }
     puts("Monitor: volume steps and repeats stay out of playback queue OK");
     payload[1]=0x0c000005;
     onEvent(&ev); assert(button.down<0);
@@ -116,11 +126,11 @@ int main(){
     onEvent(&ev); assert(state.presses==2);
     button.count=1;
     record(Down,0);
-    assert(!state.ring[(state.total-1)%64].fastPause);
+    assert(!playbackRing[(state.total-1)%64].fastPause);
     button.reset();
     button.cfg.v[0]=2;
     record(Down,0);
-    assert(!state.ring[(state.total-1)%64].fastPause);
+    assert(!playbackRing[(state.total-1)%64].fastPause);
     button.cfg=Settings{};
     puts("Synthetic WPP filters: 9882 / 9888 / malformed / unplug OK");
     Settings defaults;
@@ -161,6 +171,26 @@ int main(){
         p.down=p.up; p.downRelease=p.upRelease;
         p.down.level/=25; p.downRelease.level/=25;
         assert(p.valid());
+        // Compare the old classify path with the scores reused for logging.
+        auto verifyScores=[&](auto original){
+            auto cached=original;
+            int t=0;
+            for(float gain:{1.f,0.04f,0.02f,0.4f,0.f}){
+                for(auto sample:{train.presses.front(),train.releases.front()}){
+                    sample.time=t*pods::ms;
+                    sample.peak*=gain;
+                    const pods::EdgeScores scores(sample,p);
+                    assert(original.classify(sample,p)==cached.classifyScores(sample,p,scores.on,scores.off));
+                    assert(original.held==cached.held && original.weakDown==cached.weakDown);
+                    for(int dt:{499,500,650})
+                        assert(original.repeat((t+dt)*pods::ms)==cached.repeat((t+dt)*pods::ms));
+                    t+=800;
+                }
+            }
+        };
+        verifyScores(pods::Detector{});
+        verifyScores(pods::SharedDetector{});
+        puts("Volume: reused scores match original MUTE and UNMUTE decisions OK");
         pods::Detector d;
         auto edge=train.presses.front();
         assert(d.classify(edge,p)==1);

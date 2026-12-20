@@ -19,17 +19,18 @@ std::string volumeLines;
 void queueVolumeLog(){
     if(mediaLog.pending.empty()) return;
     std::lock_guard lock(gate);
-    if(volumeLines.size()<32768) volumeLines+=mediaLog.pending;
+    if(volumeLines.empty()) volumeLines.swap(mediaLog.pending);
+    else if(volumeLines.size()<32768) volumeLines+=mediaLog.pending;
     mediaLog.pending.clear();
     SetEvent(wake);
 }
-void pods::traceEdge(const Edge &edge,const Profile &profile,int held,bool pending,int remaining,int key){
+void pods::traceEdge(const Edge &edge,const Profile &profile,EdgeScores scores,
+                     int held,bool pending,int remaining,int key){
     if(!loggingEnabled) return;
     const auto amplitude=std::abs(edge.peak);
-    const bool plus=amplitude>std::sqrt(profile.up.level*profile.down.level);
+    const auto [plus,on,off]=scores;
     const auto& press=plus?profile.up:profile.down;
     const auto& release=plus?profile.upRelease:profile.downRelease;
-    float on=match(edge,press).score,off=match(edge,release).score;
     float core = status==Status::shared ? coreMatch(edge,plus || edge.peak<0 ? press : release) : 0;
     if(!key && amplitude<100 && std::max({on,off,core})<0.48f) return;
     mediaLog.line("volume candidate=%c peak=%.0f ratio=%.3f press=%.3f release=%.3f key=%d held=%d pending=%d left=%d core=%.3f mode=%s",
@@ -76,6 +77,8 @@ void mediaLoop(){
     TrackPanel panel;
     SessionFade fade;
     uint64_t cursor=0;
+    Entry events[64];
+    State s{};
     for(;;){
         if(loggingEnabled && !watch){
             auto cfg=settings();
@@ -92,10 +95,18 @@ void mediaLoop(){
         auto timeout=std::min<DWORD>(fade.timeout(),watch?watch->timeout():INFINITE);
         if(panel.manager) timeout=std::min<DWORD>(timeout,40);
         auto rc=WaitForMultipleObjects(waits[2] && waits[3]?4:2,waits,FALSE,timeout);
+        uint64_t first=cursor;
         if(rc==WAIT_OBJECT_0 || rc==WAIT_OBJECT_0+1){
             std::lock_guard lock(gate);
-            if(loggingEnabled) mediaLog.pending+=volumeLines;
+            if(loggingEnabled && !volumeLines.empty()){
+                if(mediaLog.pending.empty()) mediaLog.pending.swap(volumeLines);
+                else mediaLog.pending+=volumeLines;
+            }
             volumeLines.clear();
+            if(rc==WAIT_OBJECT_0+1){
+                s=state;
+                first=copyPending(playbackRing,events,cursor,s.total);
+            }
         }
         if(rc==WAIT_OBJECT_0) break;
         if(rc==WAIT_FAILED){auto err=GetLastError();mediaLog.line("wait error=%lu",err);break;}
@@ -113,14 +124,13 @@ void mediaLoop(){
             mediaLog.flush();
             continue;
         }
-        auto s=snapshot();
-        if(s.total-cursor>64){
-            mediaLog.line("overrun dropped=%llu",s.total-cursor-64);
+        if(first>cursor){
+            mediaLog.line("overrun dropped=%llu",first-cursor);
             fade.release();
-            cursor=s.total-64;
         }
+        cursor=first;
         while(cursor<s.total && WaitForSingleObject(quit,0)==WAIT_TIMEOUT){
-            const auto& e=s.ring[cursor++%64];
+            const auto& e=events[cursor++%64];
             if(e.kind==Down || e.kind==Reset || e.action) panel.manager=nullptr;
             if(e.action) mediaLog.seq=cursor;
             auto age=GetTickCount64()-e.created;
@@ -169,7 +179,8 @@ void startListening(){
     if(running) return;
     ResetEvent(quit); ResetEvent(wake); ResetEvent(refresh);
     clearClicks=false;
-    loggingEnabled=settings().logging!=0;
+    const auto cfg=settings();
+    loggingEnabled=cfg.logging!=0;
     {
         std::lock_guard lock(gate);
         button.reset(); state={}; history={};
@@ -179,7 +190,7 @@ void startListening(){
     }
     playerThread=std::jthread(mediaLoop);
     listenerThread=std::jthread(listener);
-    pods::configure(settings().volume!=0);
+    pods::configure(cfg.volume!=0);
     running=true;
 }
 void stopListening(){

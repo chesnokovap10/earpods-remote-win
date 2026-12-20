@@ -10,6 +10,15 @@ std::mutex gate;
 Shared* shared=nullptr;
 Handle wake;
 State state{};
+Entry playbackRing[64]{};
+// Caller holds gate. Copy only unread slots, keeping their original indices.
+template<class T,size_t N>
+uint64_t copyPending(const T (&ring)[N],T (&out)[N],uint64_t cursor,uint64_t total){
+    if(cursor>total) cursor=0;
+    if(total-cursor>N) cursor=total-N;
+    for(auto i=cursor;i<total;++i) out[i%N]=ring[i%N];
+    return cursor;
+}
 // Protected by gate. Volume steps must not enter the playback command queue.
 struct MonitorEntry {
     Entry event{};
@@ -38,7 +47,7 @@ void publish(){
 }
 void record(Kind k,int held,double delay=0){
     int action=(k>=Single && k<=Hold)?button.cfg.v[k-Single]:0;
-    auto& e=state.ring[state.total++%64];
+    auto& e=playbackRing[state.total++%64];
     bool fastPause=k==Down && button.count==0 && button.cfg.v[0]==1;
     e={ {},k,action,held,fastPause,delay,GetTickCount64() };
     GetLocalTime(&e.time);

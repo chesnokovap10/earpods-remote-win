@@ -175,9 +175,10 @@ template<class Decoder> struct VolumeInput {
         front.push(sample, [&](const Edge &e) {
             if (e.time < ms * 500)
                 return;
-            int key = detector.classify(e, profile);
+            const EdgeScores scores(e, profile);
+            int key = detector.classifyScores(e, profile, scores.on, scores.off);
             step(key, false);
-            traceEdge(e, profile, detector.held, detector.weakDown >= 0, detector.remaining, key);
+            traceEdge(e, profile, scores, detector.held, detector.weakDown >= 0, detector.remaining, key);
         }, detector.trigger());
     }
     void finish() {

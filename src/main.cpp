@@ -178,33 +178,38 @@ void printEntry(const MonitorEntry& row,int width){
     color();
 }
 void monitor(){
+    struct Counters {
+        DWORD presses,lost,error;
+        unsigned up,down,repeats;
+        bool active;
+        bool operator==(const Counters&) const = default;
+    } last{};
+    MonitorEntry events[64];
     uint64_t cursor=0;
-    bool first=true;
-    wstring footer;
+    int width=0;
     header();
     consolePrint(L"  Мониторинг    /    Esc — назад\n\n");
     for(;;){
-        State s;
-        MonitorHistory events;
+        Counters now;
+        uint64_t end;
         {
             std::lock_guard lock(gate);
-            s=state;
-            events=history;
+            now={state.presses,state.lost,state.error,state.volumeUp,state.volumeDown,state.repeats,state.active};
+            end=history.total;
+            if(!width && end>12) cursor=end-12;
+            cursor=copyPending(history.ring,events,cursor,end);
         }
-        if(first && events.total>12) cursor=events.total-12;
-        first=false;
-        if(events.total-cursor>64) cursor=events.total-64;
-        // Overwrite the old footer in one write, padding only its leftover tail.
-        while(cursor<events.total){
-            printEntry(events.ring[cursor++%64],int(footer.size()));
-            footer.clear();
+        while(cursor<end){
+            printEntry(events[cursor++%64],width);
+            width=0;
         }
-        wchar_t line[128]{};
-        swprintf_s(line,L"  Центр %lu    + %u    − %u    повторов %u    потерь %lu    ETW %ls    код %lu",
-                   s.presses,s.volumeUp,s.volumeDown,s.repeats,s.lost,s.active?L"ON":L"OFF",s.error);
-        if(footer!=line){
-            consolePrint(L"%-*ls\r",int(footer.size()),line);
-            footer=line;
+        if(!width || now!=last){
+            wchar_t line[128]{};
+            int n=swprintf_s(line,L"  Центр %lu    + %u    − %u    повторов %u    потерь %lu    ETW %ls    код %lu",
+                             now.presses,now.up,now.down,now.repeats,now.lost,now.active?L"ON":L"OFF",now.error);
+            consolePrint(L"%-*ls\r",width,line);
+            width=n;
+            last=now;
         }
         if(WaitForSingleObject(shutdownEvent,0)!=WAIT_TIMEOUT) break;
         if(key(100)==27) break;
@@ -521,10 +526,11 @@ int wmain(int argc,wchar_t**argv){
         Mapping m; State s{};
         bool ok=m.read(s),enabled=false;
         auto hr=scheduler.status(enabled);
+        const auto cfg=settings();
         printf("exeCommit=%s ",buildCommit);
         printf("driver=%ls pending=%d autostart=%d taskError=%08lX PID=%lu mapped=%d ETW=%d error=%lu mediaError=%lu presses=%lu lost=%lu logging=%d volume=%d\n",
-            driver().c_str(),pending(),enabled,(unsigned long)hr,s.pid,ok,s.active,s.error,s.mediaError,s.presses,s.lost,settings().logging,settings().volume);
-        if(ok && settings().volume)
+            driver().c_str(),pending(),enabled,(unsigned long)hr,s.pid,ok,s.active,s.error,s.mediaError,s.presses,s.lost,cfg.logging,cfg.volume);
+        if(ok && cfg.volume)
             printf("volumeReady=%d upSteps=%u downSteps=%u repeats=%u mode=%s\n",
                    s.volumeReady,s.volumeUp,s.volumeDown,s.repeats,pods::modeName(static_cast<pods::Status>(s.volumeMode)));
         if(s.candidates){
