@@ -218,6 +218,32 @@ int main(){
         assert(!pair(-0.826f,0.564f,afterPlus+900,-185));
         assert(soft.repeat((afterPlus+1400)*pods::ms)==-1);
         puts("Volume: 32 ms and 62 ms release transients do not trigger minus repeats OK");
+        for(auto delay:{235,328}){
+            soft={};
+            assert(soft.classify(train.presses.front(),p)==1);
+            assert(!soft.classify(plusUp,p));
+            int t=afterPlus+delay;
+            if(delay==235) assert(!pair(-0.868f,0.497f,t,-1.318f*p.down.level));
+            else assert(!pair(-0.677f,0.736f,t,-1.567f*p.down.level));
+            assert(!soft.repeat((t+500)*pods::ms));
+            assert(!soft.repeat((t+700)*pods::ms));
+        }
+        soft={};
+        assert(pair(-1,0,100,-150)==-1);
+        assert(!pair(0.729f,0.685f,362,15));
+        assert(!soft.repeat(600*pods::ms));
+        soft={};
+        assert(!pair(-0.80f,0.60f,100,-107));
+        assert(soft.repeat(600*pods::ms)==-1);
+        assert(!pair(0.729f,0.685f,680,15));
+        assert(!soft.repeat(750*pods::ms));
+        puts("Volume: weak release and ambiguous minus after plus OK");
+        soft={};
+        assert(!pair(-0.829f,0.559f,100,-121));
+        assert(!pair(-0.810f,0.586f,146,-41));
+        assert(!pair(-0.722f,0.692f,367,-33));
+        assert(!soft.repeat(600*pods::ms));
+        assert(!soft.repeat(900*pods::ms));
         p.up.wave[0]=NAN;
         assert(!p.valid());
         puts("Volume: disabled by default, calibration, NCC, release, invalid profile OK");

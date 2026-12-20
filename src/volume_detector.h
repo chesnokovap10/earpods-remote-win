@@ -215,7 +215,7 @@ struct Detector {
         nextRepeat = now + 150 * ms;
         return held;
     }
-    int64_t weakDown = -1, lastRelease = -1;
+    int64_t weakDown = -1, lastRelease = -1, plusReleased = -1;
     bool softHold = false;
     float weakLevel{};
     int classify(const Edge &edge, const Profile &profile) {
@@ -230,6 +230,24 @@ struct Detector {
         // Quiet minus clicks can have a release below 35% of the reference.
         if (weakDown >= 0 && edge.time - weakDown > (softHold ? 650 : 300) * ms)
             weakDown = -1;
+        // A faint release can stop a repeat without qualifying as a new press.
+        bool minusActive = (held == -1 && remaining) || weakDown >= 0;
+        if (minusActive && up) {
+            weakDown = -1;
+            softHold = false;
+            remaining = 0;
+        }
+        if (!up && minusActive && edge.peak > 0 && amplitude < 0.11f * press.level &&
+            edge.time - (weakDown >= 0 ? weakDown : since) >= 40 * ms) {
+            float off = match(edge, release).score;
+            if (off >= 0.65f && off > match(edge, press).score + 0.25f) {
+                weakDown = -1;
+                softHold = false;
+                remaining = 0;
+                held = 0;
+                lastRelease = edge.time;
+            }
+        }
         if (amplitude < (up ? 0.35f : 0.11f) * press.level || amplitude > 3.f * press.level)
             return 0;
         const auto elapsed = edge.time - since;
@@ -237,6 +255,13 @@ struct Detector {
             return 0;
         const int key = up ? 1 : -1;
         float on = match(edge, press).score, off = match(edge, release).score;
+        // A second, much weaker press-shaped edge makes a continuous hold
+        // ambiguous. Keep the original click eligible for release confirmation.
+        if (!up && softHold && weakDown >= 0 && edge.time - weakDown >= 40 * ms &&
+            amplitude < 0.5f * weakLevel && on >= 0.66f && on > off + 0.28f) {
+            softHold = false;
+            return 0;
+        }
         if (held == -1 && !up && ((off >= 0.49f && off > on) ||
             (edge.peak > 0 && amplitude >= 0.55f * release.level)))
             remaining = 0;
@@ -258,6 +283,8 @@ struct Detector {
             return click ? -1 : 0;
         }
         if (held == key && off >= 0.62f && off > on) {
+            if (up) plusReleased = edge.time;
+            remaining = 0;
             lastRelease = edge.time;
             held = 0;
             return 0;
@@ -265,9 +292,13 @@ struct Detector {
         if (edge.peak >= 0 || off >= on || (held == key && elapsed < 160 * ms))
             return 0;
         if (!up) {
+            // Large transients following plus can resemble a minus press.
+            // Keep short clicks available but require a clean match for a hold.
+            bool afterPlus = plusReleased >= 0 && edge.time - plusReleased < 400 * ms;
+            bool clickOnly = (afterPlus || amplitude > 1.2f * press.level) && on < 0.92f;
             bool uncertainShift = press.shift * release.shift < 0 &&
                 edge.shift * press.shift < 0 && std::abs(edge.shift) > 0.25f * std::abs(release.shift);
-            if (on < 0.85f || (on < 0.92f && uncertainShift) || amplitude < 0.35f * press.level) {
+            if (clickOnly || on < 0.85f || (on < 0.92f && uncertainShift) || amplitude < 0.35f * press.level) {
                 // Normalize against the release score, not a narrow amplitude band.
                 // The same remote produced peaks from 53 to 235 at different gains.
                 bool distinct = on >= 0.66f && on > off + 0.28f &&
@@ -277,7 +308,7 @@ struct Detector {
                         return 0;
                     // A release can ring like a weak minus 32-62 ms later.
                     // Still allow a quick click confirmed by its own release.
-                    softHold = distinct && (lastRelease < 0 || edge.time - lastRelease >= 80 * ms);
+                    softHold = distinct && !clickOnly && (lastRelease < 0 || edge.time - lastRelease >= 80 * ms);
                     remaining = 0;
                     weakDown = edge.time;
                     weakLevel = amplitude;
