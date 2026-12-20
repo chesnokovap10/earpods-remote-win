@@ -4,6 +4,47 @@
 #include <cassert>
 #include <cstdio>
 #include <vector>
+#include "uninstall.h"
+#include <cassert>
+#include <filesystem>
+#include <fstream>
+
+namespace fs=std::filesystem;
+struct TestTasks {
+    HRESULT result=E_ACCESSDENIED;
+    HRESULT configure(bool enable){ assert(!enable); return result; }
+};
+
+void testUninstall(){
+    auto id=L"EarPodsRemote-test-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
+    auto base=fs::temp_directory_path()/id;
+    auto dir=base/L"Programs"/L"EarPodsRemote", logs=base/L"EarPodsRemote";
+    auto exe=dir/L"EarPodsRemote.exe";
+    assert(fs::create_directory(base));
+    assert(fs::create_directories(dir) && fs::create_directory(logs));
+    for(auto& path:{exe,dir/L"volume.bin",logs/L"media.log",logs/L"media.log.1",logs/L"keep.txt"})
+        assert(std::ofstream(path).put('x'));
+    auto registry=L"Software\\"+id;
+    HKEY key;
+    DWORD disposition=0;
+    assert(!RegCreateKeyExW(HKEY_CURRENT_USER,registry.c_str(),0,nullptr,0,KEY_WRITE,nullptr,&key,&disposition));
+    assert(disposition==REG_CREATED_NEW_KEY);
+    RegCloseKey(key);
+    Handle child;
+    TestTasks tasks;
+    wstring target;
+    auto clean=[&]{return uninstall::clean(tasks,base.native(),registry.c_str(),child,target);};
+    assert(clean()==E_ACCESSDENIED && fs::exists(exe) && fs::exists(dir/L"volume.bin"));
+    tasks.result=HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+    assert(clean()==S_OK && !child && !fs::exists(dir));
+    assert(!fs::exists(logs/L"media.log") && !fs::exists(logs/L"media.log.1"));
+    assert(fs::exists(logs/L"keep.txt") && fs::remove(logs/L"keep.txt"));
+    assert(RegOpenKeyExW(HKEY_CURRENT_USER,registry.c_str(),0,KEY_READ,&key)==ERROR_FILE_NOT_FOUND);
+    assert(clean()==S_OK && !fs::exists(logs));
+    assert(fs::remove(base/L"Programs") && fs::remove(base));
+    puts("Uninstall: task failure, missing task, registry, calibration, logs, foreign files and retry OK");
+}
+
 struct FakeVolume final : IChannelAudioVolume {
     float levels[2]{0.8f,0.3f};
     std::vector<float> history;
@@ -21,6 +62,7 @@ struct FakeVolume final : IChannelAudioVolume {
     }
 };
 int main(){
+    testUninstall();
     FakeVolume fake;
     winrt::com_ptr<IChannelAudioVolume> volume;
     volume.copy_from(&fake);

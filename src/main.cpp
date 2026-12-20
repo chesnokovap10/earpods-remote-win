@@ -1,5 +1,6 @@
 #include "playback.h"
 #include "manager.h"
+#include "uninstall.h"
 #include "runtime.h"
 #include <psapi.h>
 #include <cstdarg>
@@ -242,20 +243,62 @@ void edit(){
     }
 }
 
+bool confirmUninstall(){
+    bool yes=false;
+    for(;;){
+        header(true);
+        color(12);
+        consolePrint(L"  Удалить программу для текущего пользователя?\n\n");
+        color();
+        consolePrint(L"  Слушатель остановится. Будут безвозвратно удалены\n"
+                     L"  установленная копия EarPods Remote, автозапуск,\n"
+                     L"  настройки, калибровка громкости и журналы.\n\n");
+        color(yes?7:11);
+        consolePrint(L"  %lc Нет, отменить\n",yes?L' ':L'›');
+        color(yes?12:7);
+        consolePrint(L"  %lc Да, удалить программу и данные\n",yes?L'›':L' ');
+        color();
+        consolePrint(L"\n  ↑↓ Выбор    Enter Подтвердить    Esc Отмена\n");
+        menuFrame.show();
+        int k=key();
+        if(k==27) return false;
+        if(k==13) return yes;
+        if(k==upKey || k==downKey) yes=!yes;
+    }
+}
+void uninstallProgram(Scheduler& tasks){
+    PWSTR raw=nullptr;
+    auto hr=SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&raw);
+    wstring target=L"LocalAppData";
+    Handle child;
+    if(SUCCEEDED(hr)){
+        wstring base=raw;
+        CoTaskMemFree(raw);
+        stopListening();
+        hr=uninstall::clean(tasks,base,regPath,child,target);
+    }
+    if(FAILED(hr)){
+        header();
+        consolePrint(L"  Удаление не завершено. Проверьте %ls\n",target.c_str());
+        pauseMenu(hr);
+    }else SetEvent(shutdownEvent);
+}
 void menu(){
     Scheduler tasks;
     const wchar_t* items[]={L"Включить автозапуск",L"Отключить автозапуск",L"Запустить слушатель",
         L"Остановить слушатель",L"Перезапустить слушатель",L"Настройки",L"Мониторинг нажатий",
-        L"Диагностика",L"Закрыть меню",L"Завершить программу"};
+        L"Диагностика",L"Закрыть меню",L"Завершить программу",L"Удалить программу"};
+    constexpr int count=_countof(items);
     int i=running?6:2;
     bool enabled=false;
     HRESULT hr=tasks.status(enabled);
     while(WaitForSingleObject(shutdownEvent,0)==WAIT_TIMEOUT){
         header(true); showStatus(enabled,hr);
-        bool allowed[]={!enabled,enabled,!running,running,running,true,running,true,true,true};
+        bool allowed[]={!enabled,enabled,!running,running,running,true,running,true,true,true,true};
+        static_assert(_countof(allowed)==count);
         if(!allowed[i]) i=running?6:2;
         consolePrint(L"\n");
-        for(int j=0;j<10;j++){
+        for(int j=0;j<count;j++){
             color(!allowed[j]?8:i==j?11:7);
             consolePrint(L"  %lc %ls\n",j==i?L'›':L' ',items[j]);
         }
@@ -265,10 +308,17 @@ void menu(){
         int k=key();
         if(k==27 || (k==13 && i==8)) return;
         if(k==upKey || k==downKey){
-            do{i=(i+(k==upKey?9:1))%10;}while(!allowed[i]);
+            do{i=(i+(k==upKey?count-1:1))%count;}while(!allowed[i]);
         }
         if(k!=13) continue;
         if(i==9){ SetEvent(shutdownEvent); return; }
+        if(i==10){
+            if(confirmUninstall()){
+                uninstallProgram(tasks);
+                hr=tasks.status(enabled);
+            }
+            continue;
+        }
         if(i<2){
             auto rc=tasks.configure(i==0);
             if(FAILED(rc)) pauseMenu(rc);
