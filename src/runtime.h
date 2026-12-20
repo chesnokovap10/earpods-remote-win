@@ -30,7 +30,7 @@ void pods::traceEdge(const Edge &edge,const Profile &profile,int held,bool pendi
     const auto& press=plus?profile.up:profile.down;
     const auto& release=plus?profile.upRelease:profile.downRelease;
     float on=match(edge,press).score,off=match(edge,release).score;
-    float core = !plus && status==Status::shared ? coreMatch(edge,edge.peak<0?press:release) : 0;
+    float core = status==Status::shared ? coreMatch(edge,plus || edge.peak<0 ? press : release) : 0;
     if(!key && amplitude<100 && std::max({on,off,core})<0.48f) return;
     mediaLog.line("volume candidate=%c peak=%.0f ratio=%.3f press=%.3f release=%.3f key=%d held=%d pending=%d left=%d core=%.3f mode=%s",
         plus?'+':'-',edge.peak,amplitude/press.level,on,off,key,held,

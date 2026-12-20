@@ -139,7 +139,7 @@ struct SharedDetector {
         const bool up = std::abs(edge.peak) > std::sqrt(profile.up.level * profile.down.level);
         const float on = match(edge, up ? profile.up : profile.down).score;
         float off = match(edge, up ? profile.upRelease : profile.downRelease).score;
-        float core = up ? 0 : coreMatch(edge, edge.peak < 0 ? profile.down : profile.downRelease);
+        float core = coreMatch(edge, up ? profile.up : (edge.peak < 0 ? profile.down : profile.downRelease));
         if (!up && edge.peak > 0 && weakDown >= 0 && core >= 0.88f)
             off = std::max(off, core);
         return classifyScores(edge, profile, on, off, core);
@@ -155,10 +155,8 @@ struct SharedDetector {
             return sharedMinus(edge, profile.down.level, on, off, core);
         }
         weakDown = -1;
-        const bool distinct = amplitude >= 0.30f * profile.up.level &&
-                              std::max(on, off) >= 0.85f && std::abs(on - off) >= 0.40f;
-        if (!distinct && (amplitude < 0.35f * profile.up.level || amplitude > 3.f * profile.up.level))
-            return 0;
+        // A release can be quieter than the onset. Handle it before
+        // applying the press gate so it cannot leave a stale held key.
         if (held && elapsed < 50 * ms)
             return 0;
         if (held && off >= 0.62f && off > on) {
@@ -166,8 +164,23 @@ struct SharedDetector {
             held = remaining = 0;
             return 0;
         }
-        if ((!distinct && edge.peak >= 0) || off >= on || (held && elapsed < 160 * ms) || on < 0.85f)
+        if (held && elapsed < 160 * ms)
             return 0;
+        // The channel split already separates large plus impulses from
+        // minus. At low gain use shape and polarity, not a second level
+        // cutoff. An inverted peak needs an independent short-window match.
+        const bool quiet = amplitude < 0.30f * profile.up.level;
+        if (quiet) {
+            if (on < 0.80f || on - off < 0.50f || (edge.peak < 0 && off > 0.30f))
+                return 0;
+            if (edge.peak > 0 && (on < 0.85f || core < 0.80f))
+                return 0;
+        } else {
+            const bool distinct = on - off >= 0.40f;
+            if (on < 0.85f || off >= on || (!distinct && (edge.peak > 0 ||
+                amplitude < 0.35f * profile.up.level || amplitude > 3.f * profile.up.level)))
+                return 0;
+        }
         held = 1;
         since = edge.time;
         nextRepeat = since + 500 * ms;

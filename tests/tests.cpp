@@ -308,6 +308,29 @@ int main(){
         assert(!sample(7800,2752,.891f,.700f));
         assert(!sample(7900,1420,.901f,.360f));
         assert(!sharedDetector.repeat(8000*pods::ms));
+        // UNMUTE 23:51:57-23:52:07: actual plus peaks at 20-26% of
+        // the calibration level, followed by release and unrelated noise.
+        sharedDetector={};
+        assert(sample(100,-1631,.909f,.148f)==1);
+        assert(!sharedDetector.repeat(599*pods::ms));
+        assert(sharedDetector.repeat(600*pods::ms)==1);
+        assert(sample(2538,-1282,.882f,.259f)==1);
+        assert(!sample(2569,-8335,.033f,.113f));
+        assert(!sharedDetector.repeat(3038*pods::ms));
+        assert(!sample(4680,3140,.216f,.971f));
+        assert(!sample(5725,-8368,.033f,.090f));
+        assert(!sample(5834,13599,.151f,.089f));
+        assert(sample(6487,-1436,.809f,.248f)==1);
+        assert(sharedDetector.repeat(6987*pods::ms)==1);
+        assert(!sample(9807,-4189,.146f,.740f));
+        assert(!sharedDetector.repeat(10000*pods::ms));
+        assert(!sample(10200,-1500,.82f,.55f));
+        assert(!sample(10400,1520,.880f,.329f,.30f));
+        assert(sample(10600,1520,.880f,.329f,.88f)==1);
+        assert(!sample(10740,-1300,.205f,.814f));
+        assert(!sharedDetector.held && !sharedDetector.repeat(11200*pods::ms));
+        puts("UNMUTE: low-gain plus, repeat, release and noise OK");
+        sharedDetector={};
         idleProfile.down.shift=-10;
         idleProfile.downRelease.shift=10;
         pods::Edge shifted{};
