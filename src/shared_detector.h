@@ -64,6 +64,8 @@ struct SharedDetector {
         return 1;
     }
     bool requireClearRelease = false;
+    bool cleanPress = false;
+    bool fullPress = false;
     // Shared capture also carries speech. A single transient, however
     // similar, cannot establish that the button is still physically held.
     int sharedMinus(const Edge &edge, float level, float on, float off, float core) {
@@ -72,9 +74,14 @@ struct SharedDetector {
             weakDown = -1;
         const float amplitude = std::abs(edge.peak);
         if (weakDown >= 0) {
-            // The release trigger is lower than the idle trigger. Ignore
-            // small intervening peaks instead of losing the pending press.
-            if (amplitude < 0.5f * weakLevel)
+            // A clear release can be much quieter than its press. Match
+            // the two full waveforms before applying the noise floor.
+            const bool distinctRelease = edge.peak > 0 && off >= 0.68f && off > on + 0.45f;
+            const bool confirmed = dt >= 60 * ms && amplitude >= 0.40f * weakLevel &&
+                amplitude <= 1.7f * weakLevel && edge.peak > 0 &&
+                ((fullPress && distinctRelease && core >= 0.35f) ||
+                 (cleanPress && off >= 0.46f && off > on + 0.28f && core >= 0.64f));
+            if (amplitude < 0.5f * weakLevel && !confirmed)
                 return 0;
             const bool quiet = weakLevel < 0.25f * level;
             // For short taps a clean core can compensate for a noisy tail,
@@ -97,7 +104,7 @@ struct SharedDetector {
             // independently convincing. Never promote it to a hold.
             const bool clearRelease = edge.peak > 0 && off >= 0.65f &&
                                       off > on + 0.30f && core >= 0.70f;
-            if (pair && (!requireClearRelease || clearRelease)) {
+            if (confirmed || (pair && (!requireClearRelease || clearRelease))) {
                 weakDown = -1;
                 lastRelease = edge.time;
                 return -1;
@@ -113,11 +120,16 @@ struct SharedDetector {
         const bool strong = on >= 0.63f && on > off + 0.45f && core >= 0.70f;
         const bool tentative = on >= 0.65f && on > off + 0.30f &&
                                core >= 0.50f && (on + core) * 0.5f >= 0.68f;
-        const bool press = quiet ? (strong || tentative) : (on >= 0.52f && on > off + 0.08f);
+        // With a noisy tail coreMatch can be zero. Keep the candidate
+        // pending only; it cannot emit a step without a distinct release.
+        const bool fullMatch = on >= 0.75f && on > off + 0.5f;
+        const bool press = quiet ? (strong || tentative || fullMatch) : (on >= 0.52f && on > off + 0.08f);
         if (edge.peak < 0 && amplitude >= 0.10f * level && amplitude <= 1.5f * level && press &&
             (plusReleased < 0 || edge.time - plusReleased >= 400 * ms) &&
             (lastRelease < 0 || edge.time - lastRelease >= 60 * ms)) {
             requireClearRelease = quiet && !strong;
+            fullPress = fullMatch;
+            cleanPress = fullMatch && core >= 0.75f;
             weakDown = edge.time;
             weakLevel = amplitude;
         }

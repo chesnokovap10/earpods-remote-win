@@ -459,6 +459,26 @@ int main(){
         assert(!sample(10000,-32,.892f,-.141f,.538f));
         assert(sample(10150,31,.1f,.75f,.85f)==-1);
         puts("Volume: quiet shared minus pairs, noise and timeout OK");
+        // UNMUTE 23:48:44-49. Release amplitudes can be below half
+        // the onset, and recording noise can hide the 2 ms core.
+        sharedDetector={};
+        assert(!sample(100,-54,.757f,.104f,0));
+        assert(sample(270,67,-.440f,.775f,.604f)==-1);
+        assert(!sample(393,-50,.822f,.028f,0));
+        assert(sample(502,61,-.135f,.836f,.686f)==-1);
+        assert(!sample(1893,-53,.926f,-.050f,.867f));
+        assert(sample(2018,26,-.270f,.708f,.535f)==-1);
+        assert(!sample(2112,-54,.897f,-.043f,.827f));
+        assert(!sample(2660,-8,.673f,-.169f,0));
+        assert(!sharedDetector.repeat(3010*pods::ms));
+        assert(sample(3612,25,-.366f,.775f,.403f)==-1);
+        assert(!sample(4175,-55,.895f,0,.821f));
+        assert(sample(4891,73,.164f,.487f,.661f)==-1);
+        assert(!sample(5200,-54,.897f,-.043f,.827f));
+        assert(!sample(5350,9,-.366f,.775f,.403f));
+        assert(!sharedDetector.repeat(5750*pods::ms));
+        assert(!sample(9000,25,-.366f,.775f,.403f));
+        puts("UNMUTE: five confirmed minus pairs, no repeats on quiet noise OK");
         // An isolated impulse caused nine down steps in the shared stream.
         for(float score : {.637f,.920f,1.f}) {
             sharedDetector={};

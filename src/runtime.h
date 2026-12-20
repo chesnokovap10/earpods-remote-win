@@ -38,15 +38,15 @@ void pods::traceEdge(const Edge &edge,const Profile &profile,int held,bool pendi
     queueVolumeLog();
 }
 void pods::traceShared(bool raw){
-    mediaLog.line("volume shared raw=%d",raw);
+    mediaLog.line("volume shared raw=%d mode=unmute",raw);
     queueVolumeLog();
 }
 void pods::traceLower(float before,float target,long result){
-    mediaLog.line("volume step=- repeat=1 before=%.2f target=%.2f HRESULT=%08lX",before,target,result);
+    mediaLog.line("volume step=- repeat=1 before=%.2f target=%.2f HRESULT=%08lX mode=%s",before,target,result,modeName(status.load()));
     queueVolumeLog();
 }
 void pods::traceStep(int key,bool repeat,unsigned sent,unsigned long error){
-    mediaLog.line("volume step=%c repeat=%d sent=%u/2 error=%lu",key>0?'+':'-',repeat,sent,error);
+    mediaLog.line("volume step=%c repeat=%d sent=%u/2 error=%lu mode=%s",key>0?'+':'-',repeat,sent,error,modeName(status.load()));
     queueVolumeLog();
 }
 void pods::report(bool ready,int key,bool repeat){
@@ -54,7 +54,7 @@ void pods::report(bool ready,int key,bool repeat){
         if (!ready && status == Status::recording)
             mediaLog.line("volume ready=0 mode=unmute-recording reason=other-capture");
         else if (!ready && status == Status::unmuted)
-            mediaLog.line("volume ready=0 reason=mic-unmuted");
+            mediaLog.line("volume ready=0 mode=unmute reason=mic-unmuted");
         else if (ready && status == Status::shared)
             mediaLog.line("volume ready=1 mode=unmute");
         else
