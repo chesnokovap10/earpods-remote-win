@@ -146,7 +146,7 @@ template<class Decoder> struct VolumeInput {
             }
             // Windows accelerates repeated volume-down keys. Keep the
             // initial key for the flyout, then apply fixed steps directly.
-            if (key < 0 && detector.remaining < Detector::repeatLimit - 1) {
+            if (key < 0 && detector.remaining < Decoder::repeatLimit - 1) {
                 float target = lowerVolumeStep(level);
                 auto hr = endpoint->SetMasterVolumeLevelScalar(target, nullptr);
                 traceLower(level, target, hr);
