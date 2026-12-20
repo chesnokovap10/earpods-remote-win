@@ -86,7 +86,11 @@ struct SharedDetector {
                 off >= 0.60f && off > on + 0.45f && core >= 0.45f &&
                 amplitude >= 0.4f * profile.downRelease.level &&
                 amplitude <= 2.0f * profile.downRelease.level;
-            const bool matched = (fullPress && distinctRelease && core >= 0.35f) ||
+            // A short tap can match both full templates even when the
+            // peak is displaced relative to the 2 ms release window.
+            const bool fullTap = cleanPress && dt <= 300 * ms && off >= 0.75f &&
+                amplitude >= 0.55f * weakLevel;
+            const bool matched = (fullPress && distinctRelease && (core >= 0.35f || fullTap)) ||
                 (cleanPress && off >= 0.46f && off > on + 0.28f && core >= 0.64f);
             const bool confirmed = dt >= 60 * ms && amplitude >= 0.40f * weakLevel &&
                 (calibrated || (matched && edge.peak > 0 && amplitude <= 1.7f * weakLevel));

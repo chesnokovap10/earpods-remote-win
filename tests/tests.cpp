@@ -530,6 +530,17 @@ int main(){
         assert(!sample(1613,30,.394f,.589f,.863f));
         assert(!sharedDetector.repeat(2100*pods::ms));
         puts("UNMUTE: missed 172 ms minus, split release, faint pairs and orphan releases OK");
+        // UNMUTE 23:58:01.537: displaced release core, clear full templates.
+        sharedDetector={};
+        assert(!sample(100,45,-.469f,.816f,.022f));
+        assert(!sample(200,-53,.893f,-.100f,.931f));
+        assert(sample(356,45,-.469f,.816f,.022f)==-1);
+        assert(!sample(372,45,-.469f,.816f,.022f));
+        assert(!sample(500,-53,.893f,-.100f,.931f));
+        assert(!sample(656,45,.54f,.816f,.022f));
+        assert(!sample(1000,-53,.893f,-.100f,.931f));
+        assert(!sample(1500,45,-.469f,.816f,.022f));
+        puts("UNMUTE: 156 ms tap with weak release core, duplicates and noise OK");
         // UNMUTE 23:55:34.280: the release matched its own calibration
         // but was 2.62 times louder than the press.
         sharedDetector={};
