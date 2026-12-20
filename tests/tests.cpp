@@ -177,7 +177,10 @@ int main(){
         assert(pair(-0.70f,0.714f,2000,-quiet)==0);
         assert(pair(1,0,2110,quiet)==-1);
         assert(!soft.repeat(2500*pods::ms));
-        assert(pair(-0.70f,0.714f,3000,-quiet)==0);
+        assert(pair(-0.70f,0.714f,2700,-quiet)==0);
+        assert(!soft.repeat(3200*pods::ms));
+        soft={};
+        assert(pair(-0.80f,0.60f,3000,-quiet)==0);
         assert(!soft.repeat(3499*pods::ms));
         assert(soft.repeat(3500*pods::ms)==-1);
         assert(soft.repeat(3650*pods::ms)==-1);
@@ -185,19 +188,19 @@ int main(){
         assert(!soft.repeat(4000*pods::ms));
         for(float level:{53.f,76.f,111.f,175.f,235.f}){
             soft={};
-            assert(!pair(-0.75f,0.661f,100,-level));
+            assert(!pair(-0.80f,0.60f,100,-level));
             assert(!pair(0.25f,0.968f,220,40)); // background, not release
             assert(!soft.repeat(599*pods::ms));
             assert(soft.repeat(600*pods::ms)==-1);
             assert(!pair(1,0,690,level));
             assert(!soft.repeat(750*pods::ms));
             soft={};
-            assert(!pair(-0.75f,0.661f,100,-level));
+            assert(!pair(-0.80f,0.60f,100,-level));
             assert(!pair(1,0,420,level));
             assert(!soft.repeat(600*pods::ms));
         }
         soft={};
-        assert(!pair(-0.70f,0.714f,100,-quiet));
+        assert(!pair(-0.80f,0.60f,100,-quiet));
         for(int i=0;i<50;i++) assert(soft.repeat((600+i*150)*pods::ms)==-1);
         assert(!pair(1,0,8050,quiet));
         assert(!soft.repeat(8100*pods::ms));
@@ -244,6 +247,27 @@ int main(){
         assert(!pair(-0.722f,0.692f,367,-33));
         assert(!soft.repeat(600*pods::ms));
         assert(!soft.repeat(900*pods::ms));
+        // Replay rounded peak and NCC values from the idle false positive.
+        auto idleProfile=p;
+        idleProfile.down.level=235.38f;
+        pods::Detector idle;
+        auto logged=[&](int t,float peak,float on,float off){
+            pods::Edge e{};
+            e.time=t*pods::ms;
+            e.peak=peak;
+            assert(!idle.classifyScores(e,idleProfile,on,off));
+        };
+        logged(296,-85,.677f,.397f);
+        logged(452,-46,.889f,-.464f);
+        logged(561,28,-.310f,.639f);
+        logged(669,-68,.760f,-.224f);
+        logged(683,98,.302f,.639f);
+        assert(!idle.repeat(1169*pods::ms) && !idle.repeat(1320*pods::ms));
+        logged(2000,-68,.810f,-.224f);
+        assert(idle.softHold);
+        logged(2014,98,.302f,.639f);
+        assert(!idle.repeat(2500*pods::ms));
+        puts("Volume: idle sequence and 14 ms transient produce no steps OK");
         p.up.wave[0]=NAN;
         assert(!p.valid());
         puts("Volume: disabled by default, calibration, NCC, release, invalid profile OK");

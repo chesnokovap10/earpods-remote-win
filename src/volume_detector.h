@@ -219,6 +219,11 @@ struct Detector {
     bool softHold = false;
     float weakLevel{};
     int classify(const Edge &edge, const Profile &profile) {
+        bool up = std::abs(edge.peak) > std::sqrt(profile.up.level * profile.down.level);
+        return classifyScores(edge, profile, match(edge, up ? profile.up : profile.down).score,
+                              match(edge, up ? profile.upRelease : profile.downRelease).score);
+    }
+    int classifyScores(const Edge &edge, const Profile &profile, float on, float off) {
         const float amplitude = std::abs(edge.peak);
         // A plus release is loud. For minus, compare the shape below:
         // ordinary background peaks can be as loud as a minus release.
@@ -237,16 +242,17 @@ struct Detector {
             softHold = false;
             remaining = 0;
         }
-        if (!up && minusActive && edge.peak > 0 && amplitude < 0.11f * press.level &&
-            edge.time - (weakDown >= 0 ? weakDown : since) >= 40 * ms) {
-            float off = match(edge, release).score;
-            if (off >= 0.65f && off > match(edge, press).score + 0.25f) {
-                weakDown = -1;
-                softHold = false;
-                remaining = 0;
-                held = 0;
-                lastRelease = edge.time;
-            }
+        // A release-like edge too early or too faint for a valid click is
+        // still evidence against a hold. Never turn it into a volume step.
+        if (!up && minusActive && edge.peak > 0 && off >= 0.60f && off > on + 0.25f &&
+            (amplitude < 0.18f * press.level ||
+             edge.time - (weakDown >= 0 ? weakDown : since) < 60 * ms)) {
+            weakDown = -1;
+            softHold = false;
+            remaining = 0;
+            held = 0;
+            lastRelease = edge.time;
+            return 0;
         }
         if (amplitude < (up ? 0.35f : 0.11f) * press.level || amplitude > 3.f * press.level)
             return 0;
@@ -254,7 +260,6 @@ struct Detector {
         if (held && elapsed < 25 * ms)
             return 0;
         const int key = up ? 1 : -1;
-        float on = match(edge, press).score, off = match(edge, release).score;
         // A second, much weaker press-shaped edge makes a continuous hold
         // ambiguous. Keep the original click eligible for release confirmation.
         if (!up && softHold && weakDown >= 0 && edge.time - weakDown >= 40 * ms &&
@@ -274,7 +279,7 @@ struct Detector {
             auto duration = edge.time - weakDown;
             bool click = duration >= 60 * ms && duration <= 300 * ms &&
                 off >= (softHold ? 0.47f : 0.62f) && off > on + 0.24f &&
-                amplitude >= 0.28f * weakLevel && amplitude <= 3.f * weakLevel &&
+                amplitude >= 0.18f * press.level && amplitude >= 0.28f * weakLevel && amplitude <= 3.f * weakLevel &&
                 (edge.peak > 0 || edge.shift < 0);
             lastRelease = edge.time;
             weakDown = -1;
@@ -308,7 +313,8 @@ struct Detector {
                         return 0;
                     // A release can ring like a weak minus 32-62 ms later.
                     // Still allow a quick click confirmed by its own release.
-                    softHold = distinct && !clickOnly && (lastRelease < 0 || edge.time - lastRelease >= 80 * ms);
+                    softHold = distinct && !clickOnly && on >= 0.78f && amplitude >= 0.20f * press.level &&
+                               (lastRelease < 0 || edge.time - lastRelease >= 80 * ms);
                     remaining = 0;
                     weakDown = edge.time;
                     weakLevel = amplitude;
