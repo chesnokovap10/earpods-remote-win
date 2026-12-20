@@ -313,7 +313,11 @@ struct Detector {
                         return 0;
                     // A release can ring like a weak minus 32-62 ms later.
                     // Still allow a quick click confirmed by its own release.
-                    softHold = distinct && !clickOnly && on >= 0.78f && amplitude >= 0.20f * press.level &&
+                    // Quiet presses can score below 0.78. Accept them only when
+                    // the release template has little correlation in either polarity.
+                    bool clearPress = on >= 0.78f ||
+                        (on >= 0.72f && on - std::abs(off) >= 0.60f && amplitude >= 0.22f * press.level);
+                    softHold = distinct && !clickOnly && clearPress && amplitude >= 0.20f * press.level &&
                                (lastRelease < 0 || edge.time - lastRelease >= 80 * ms);
                     remaining = 0;
                     weakDown = edge.time;

@@ -268,6 +268,26 @@ int main(){
         logged(2014,98,.302f,.639f);
         assert(!idle.repeat(2500*pods::ms));
         puts("Volume: idle sequence and 14 ms transient produce no steps OK");
+        // Replay the two missed minus holds using the logged press/release scores.
+        auto replayHold=[&](float peak,float on,float off,int duration,float releasePeak,
+                            float releaseOn,float releaseOff){
+            idle={};
+            logged(0,peak,on,off);
+            assert(!idle.repeat(499*pods::ms));
+            for(int t=500;t<duration;t+=150)
+                assert(idle.repeat(t*pods::ms)==-1);
+            logged(duration,releasePeak,releaseOn,releaseOff);
+            assert(!idle.repeat((duration+200)*pods::ms));
+        };
+        replayHold(-57,.725f,.096f,4999,137,-.078f,.860f);
+        replayHold(-70,.769f,.119f,2694,174,-.239f,.522f);
+        idle={};
+        logged(0,-68,.760f,-.224f);
+        assert(!idle.repeat(500*pods::ms));
+        idle={};
+        logged(0,-70,.769f,.37f);
+        assert(!idle.repeat(500*pods::ms));
+        puts("Volume: both quiet holds repeat until release, ambiguous peaks rejected OK");
         p.up.wave[0]=NAN;
         assert(!p.valid());
         puts("Volume: disabled by default, calibration, NCC, release, invalid profile OK");
