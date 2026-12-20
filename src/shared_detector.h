@@ -70,7 +70,8 @@ struct SharedDetector {
     bool fullPress = false;
     // Shared capture also carries speech. A single transient, however
     // similar, cannot establish that the button is still physically held.
-    int sharedMinus(const Edge &edge, float level, float on, float off, float core) {
+    int sharedMinus(const Edge &edge, const Profile &profile, float on, float off, float core) {
+        const float level = profile.down.level;
         const auto dt = edge.time - weakDown;
         if (weakDown >= 0 && dt > 3500 * ms)
             weakDown = -1;
@@ -79,8 +80,13 @@ struct SharedDetector {
             // A clear release can be much quieter than its press. Match
             // the two full waveforms before applying the noise floor.
             const bool distinctRelease = edge.peak > 0 && off >= 0.68f && off > on + 0.45f;
+            // Input gain can change during a hold. When both edges match
+            // independently, bound the release by its own calibration.
+            const bool calibrated = cleanPress && distinctRelease && core >= 0.75f &&
+                amplitude >= 0.4f * profile.downRelease.level &&
+                amplitude <= 1.7f * profile.downRelease.level;
             const bool confirmed = dt >= 60 * ms && amplitude >= 0.40f * weakLevel &&
-                amplitude <= 1.7f * weakLevel && edge.peak > 0 &&
+                (amplitude <= 1.7f * weakLevel || calibrated) && edge.peak > 0 &&
                 ((fullPress && distinctRelease && core >= 0.35f) ||
                  (cleanPress && off >= 0.46f && off > on + 0.28f && core >= 0.64f));
             if (amplitude < 0.5f * weakLevel && !confirmed)
@@ -166,7 +172,7 @@ struct SharedDetector {
         if (amplitude <= std::sqrt(profile.up.level * profile.down.level)) {
             if (held && remaining)
                 return 0;
-            return sharedMinus(edge, profile.down.level, on, off, core);
+            return sharedMinus(edge, profile, on, off, core);
         }
         weakDown = -1;
         // A release can be quieter than the onset. Handle it before

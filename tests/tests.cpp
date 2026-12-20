@@ -530,6 +530,27 @@ int main(){
         assert(!sample(1613,30,.394f,.589f,.863f));
         assert(!sharedDetector.repeat(2100*pods::ms));
         puts("UNMUTE: missed 172 ms minus, split release, faint pairs and orphan releases OK");
+        // UNMUTE 23:55:34.280: the release matched its own calibration
+        // but was 2.62 times louder than the press.
+        sharedDetector={};
+        const auto oldReleaseLevel=idleProfile.downRelease.level;
+        idleProfile.downRelease.level=221.45f;
+        assert(!sample(100,-81,.954f,-.037f,.976f));
+        assert(sample(273,64,.540f,.847f,.903f)==-1);
+        assert(!sample(1146,-82,.959f,-.043f,.981f));
+        assert(!sample(1400,-10,.711f,-.129f,0));
+        for(int t=1410;t<3471;t+=10) assert(!sharedDetector.repeat(t*pods::ms));
+        assert(sample(3471,215,.172f,.707f,.907f)==-1);
+        assert(!sample(3500,215,.172f,.707f,.907f));
+        assert(!sharedDetector.repeat(4000*pods::ms));
+        assert(!sample(4100,-82,.959f,-.043f,.981f));
+        assert(!sample(4400,215,.172f,.707f,.1f));
+        assert(!sample(4800,-82,.959f,-.043f,.981f));
+        assert(!sample(5200,723,.172f,.707f,.907f));
+        assert(!sample(5500,-82,.959f,-.043f,.981f));
+        assert(!sample(9100,215,.172f,.707f,.907f));
+        idleProfile.downRelease.level=oldReleaseLevel;
+        puts("UNMUTE: calibrated release after 2325 ms, outliers and duplicates OK");
         // An isolated impulse caused nine down steps in the shared stream.
         for(float score : {.637f,.920f,1.f}) {
             sharedDetector={};
