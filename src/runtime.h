@@ -14,12 +14,13 @@ State snapshot(){
 void mediaLoop(){
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
     std::unique_ptr<MediaWatch> watch;
+    TrackPanel panel;
     uint64_t cursor=0;
     for(;;){
         if(loggingEnabled && !watch){
             auto cfg=settings();
             logError=0;
-            mediaLog.line("start v0.3.6 window=%d hold=%d debounce=%d flush=%d",cfg.v[4],cfg.v[5],cfg.v[6],cfg.v[7]);
+            mediaLog.line("start v0.3.7 window=%d hold=%d debounce=%d flush=%d",cfg.v[4],cfg.v[5],cfg.v[6],cfg.v[7]);
             watch=std::make_unique<MediaWatch>(openManager());
             mediaLog.flush();
         }else if(!loggingEnabled && watch){
@@ -28,11 +29,18 @@ void mediaLoop(){
         }
         HANDLE waits[]={quit,wake,watch?watch->sessions->h:nullptr,watch?watch->changed->h:nullptr};
         auto timeout=watch?watch->timeout():INFINITE;
+        if(panel.manager) timeout=std::min<DWORD>(timeout,40);
         auto rc=WaitForMultipleObjects(waits[2] && waits[3]?4:2,waits,FALSE,timeout);
         if(rc==WAIT_OBJECT_0) break;
         if(rc==WAIT_FAILED){auto err=GetLastError();mediaLog.line("wait error=%lu",err);break;}
         if(rc!=WAIT_OBJECT_0+1){
             if(rc==WAIT_TIMEOUT){
+                if(panel.manager){
+                    auto current=snapshot();
+                    if(current.total!=cursor || WTSGetActiveConsoleSessionId()!=current.session)
+                        panel.manager=nullptr;
+                    else panel.poll();
+                }
                 if(watch && watch->timeout()==0) watch->delayed();
             }
             else watch->sample(rc==2?"sessions-changed":"playback-changed",rc==2);
@@ -46,6 +54,7 @@ void mediaLoop(){
         }
         while(cursor<s.total && WaitForSingleObject(quit,0)==WAIT_TIMEOUT){
             const auto& e=s.ring[cursor++%64];
+            if(e.kind==Down || e.kind==Reset || e.action) panel.manager=nullptr;
             if(e.action) mediaLog.seq=cursor;
             auto age=GetTickCount64()-e.created;
             const auto& t=e.time;
@@ -57,7 +66,7 @@ void mediaLoop(){
                 mediaLog.line("skipped=%s",age>1000?"stale":"inactive-session");
                 continue;
             }
-            auto error=sendMediaCommand(e.action);
+            auto error=sendMediaCommand(e.action,watch.get(),panel);
             if(watch) watch->arm();
             std::lock_guard lock(gate);
             state.mediaError=error;
@@ -65,6 +74,7 @@ void mediaLoop(){
         }
         mediaLog.flush();
     }
+    panel.manager=nullptr;
     watch.reset();
     winrt::uninit_apartment();
     mediaLog.line("stop"); mediaLog.flush();

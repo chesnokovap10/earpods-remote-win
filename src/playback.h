@@ -2,6 +2,7 @@
 #include "media_log.h"
 #include <winrt/Windows.Foundation.Collections.h>
 #include <memory>
+#include <chrono>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Media.Control.h>
 
@@ -92,9 +93,7 @@ MediaManager openManager(){
     }catch(const winrt::hresult_error& e){mediaException("manager-init",e);return nullptr;}
 }
 
-DWORD sendMediaCommand(int action){
-    constexpr WORD commands[]={0,APPCOMMAND_MEDIA_PLAY_PAUSE,APPCOMMAND_MEDIA_NEXTTRACK,
-                               APPCOMMAND_MEDIA_PREVIOUSTRACK,APPCOMMAND_MEDIA_STOP};
+DWORD shellCommand(WORD command,const char* name){
     HWND shell=GetShellWindow();
     DWORD error=ERROR_INVALID_WINDOW_HANDLE;
     if(shell){
@@ -102,10 +101,74 @@ DWORD sendMediaCommand(int action){
         DWORD_PTR result{};
         SetLastError(ERROR_SUCCESS);
         if(SendMessageTimeoutW(shell,WM_APPCOMMAND,reinterpret_cast<WPARAM>(shell),
-                MAKELPARAM(0,commands[action]),SMTO_ABORTIFHUNG|SMTO_ERRORONEXIT,500,&result))
+                MAKELPARAM(0,command),SMTO_ABORTIFHUNG|SMTO_ERRORONEXIT,500,&result))
             error=ERROR_SUCCESS;
         else if(!(error=GetLastError())) error=ERROR_TIMEOUT;
     }
-    mediaLog.line("WM_APPCOMMAND action=%s error=%lu",actionName[action],error);
+    mediaLog.line("WM_APPCOMMAND action=%s error=%lu",name,error);
     return error;
+}
+
+// Chrome drops its media session between tracks. Keep the player thread
+// responsive while waiting for the replacement to settle.
+struct TrackPanel {
+    MediaManager manager{nullptr};
+    winrt::hstring source;
+    ULONGLONG deadline=0,stable=0;
+    bool gap=false;
+
+    void poll(){
+        auto now=GetTickCount64();
+        if(now>=deadline){manager=nullptr;return;}
+        try{
+            auto session=manager.GetCurrentSession();
+            if(!session){gap=true; stable=0; return;}
+            if(session.SourceAppUserModelId()!=source){manager=nullptr;return;}
+            auto status=session.GetPlaybackInfo().PlaybackStatus();
+            if(status==MediaStatus::Closed){gap=true;stable=0;return;}
+            if(!gap || status!=MediaStatus::Playing){stable=0;return;}
+            if(!stable){stable=now;return;}
+            if(now-stable<150) return;
+            manager=nullptr;
+            // PLAY (not PLAY_PAUSE) leaves the already playing track running.
+            shellCommand(APPCOMMAND_MEDIA_PLAY,"ShowPlaying");
+        }catch(const winrt::hresult_error& e){mediaException("panel",e);stable=0;}
+    }
+};
+
+DWORD sendMediaCommand(int action,const MediaWatch* watch,TrackPanel& panel){
+    // Avoid opening the shell flyout just as a browser replaces its media session.
+    if(action==2 || action==3){
+        bool submitted=false;
+        try{
+            auto manager=watch && watch->manager ? watch->manager : openManager();
+            auto session=manager ? manager.GetCurrentSession() : MediaSession{nullptr};
+            if(session && session.SourceAppUserModelId()==L"chrome.exe"){
+                auto controls=session.GetPlaybackInfo().Controls();
+                bool next=action==2;
+                if(next ? controls.IsNextEnabled() : controls.IsPreviousEnabled()){
+                    auto source=session.SourceAppUserModelId();
+                    auto op=next ? session.TrySkipNextAsync() : session.TrySkipPreviousAsync();
+                    submitted=true;
+                    auto status=op.wait_for(std::chrono::milliseconds(400));
+                    bool pending=status==winrt::Windows::Foundation::AsyncStatus::Started;
+                    bool accepted=pending || op.GetResults();
+                    mediaLog.line("GSMTC action=%s result=%s",actionName[action],
+                                  pending?"pending":accepted?"accepted":"rejected");
+                    if(accepted){
+                        panel={manager,source,GetTickCount64()+3000};
+                        return ERROR_SUCCESS;
+                    }
+                }
+            }
+        }catch(const winrt::hresult_error& e){
+            mediaException("skip",e);
+            // After submission the track may have changed even if the session closed.
+            if(submitted) return ERROR_GEN_FAILURE;
+        }
+    }
+
+    constexpr WORD commands[]={0,APPCOMMAND_MEDIA_PLAY_PAUSE,APPCOMMAND_MEDIA_NEXTTRACK,
+                               APPCOMMAND_MEDIA_PREVIOUSTRACK,APPCOMMAND_MEDIA_STOP};
+    return shellCommand(commands[action],actionName[action]);
 }

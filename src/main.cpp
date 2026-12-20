@@ -69,7 +69,7 @@ void pauseMenu(DWORD error=0){
 }
 void header(){
     clear(); color(11);
-    consolePrint(L"\n  EarPods Remote    /    0.3.6\n\n"); color();
+    consolePrint(L"\n  EarPods Remote    /    0.3.7\n\n"); color();
 }
 void showStatus(bool enabled,HRESULT hr){
     color(running?10:7);
