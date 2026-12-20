@@ -1,14 +1,33 @@
 #pragma once
-#include "volume_detector.h"
+#include "shared_detector.h"
 #include <atomic>
 #include <thread>
 
 namespace pods {
-enum class Status { off, waiting, active, noProfile, error, restoreFailed };
+enum class Status { off, waiting, unmuted, recording, shared, active, noProfile, error, restoreFailed };
+// Only the selected listener owns a decoder. Leaving its scope drops
+// pending presses and scheduled repeats before the next listener starts.
+template<class Muted, class Recording>
+Status selectMode(Muted muted, Recording otherRecorder) {
+    if (muted())
+        return Status::active;
+    if (otherRecorder())
+        return Status::recording;
+    return Status::shared;
+}
+inline const char *modeName(Status value) {
+    switch (value) {
+    case Status::active: return "mute";
+    case Status::shared: return "unmute";
+    case Status::recording: return "unmute-recording";
+    default: return "inactive";
+    }
+}
 inline std::atomic<Status> status{Status::off};
 inline std::jthread worker;
 inline std::atomic<bool> suspended{}, locked{};
-void traceEdge(const Edge &edge, const Profile &profile, const Detector &detector, int key);
+void traceEdge(const Edge &edge, const Profile &profile, int held, bool pending, int remaining, int key);
+void traceShared(bool raw);
 void traceLower(float before, float target, long result);
 void traceStep(int key, bool repeat, unsigned sent, unsigned long error);
 void report(bool ready, int key = 0, bool repeat = false);
@@ -53,10 +72,16 @@ inline const wchar_t *description() {
         return L"Выкл";
     case Status::waiting:
         return L"Ожидание гарнитуры";
+    case Status::unmuted:
+        return L"Переход в общий режим";
     case Status::restoreFailed:
         return L"Ошибка возврата MUTE!";
+    case Status::recording:
+        return L"UNMUTE + запись, кнопки на паузе";
+    case Status::shared:
+        return L"UNMUTE, общий режим";
     case Status::active:
-        return L"Вкл, микрофон открыт";
+        return L"MUTE, монопольный режим";
     case Status::noProfile:
         return L"Нет профиля volume.bin";
     default:

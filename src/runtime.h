@@ -23,17 +23,22 @@ void queueVolumeLog(){
     mediaLog.pending.clear();
     SetEvent(wake);
 }
-void pods::traceEdge(const Edge &edge,const Profile &profile,const Detector &detector,int key){
+void pods::traceEdge(const Edge &edge,const Profile &profile,int held,bool pending,int remaining,int key){
     if(!loggingEnabled) return;
     const auto amplitude=std::abs(edge.peak);
     const bool plus=amplitude>std::sqrt(profile.up.level*profile.down.level);
     const auto& press=plus?profile.up:profile.down;
     const auto& release=plus?profile.upRelease:profile.downRelease;
     float on=match(edge,press).score,off=match(edge,release).score;
-    if(!key && amplitude<700 && std::max(on,off)<0.48f) return;
-    mediaLog.line("volume candidate=%c peak=%.0f ratio=%.3f press=%.3f release=%.3f key=%d held=%d pending=%d left=%d",
-        plus?'+':'-',edge.peak,amplitude/press.level,on,off,key,detector.held,
-        detector.weakDown>=0,detector.remaining);
+    float core = !plus && status==Status::shared ? coreMatch(edge,edge.peak<0?press:release) : 0;
+    if(!key && amplitude<100 && std::max({on,off,core})<0.48f) return;
+    mediaLog.line("volume candidate=%c peak=%.0f ratio=%.3f press=%.3f release=%.3f key=%d held=%d pending=%d left=%d core=%.3f mode=%s",
+        plus?'+':'-',edge.peak,amplitude/press.level,on,off,key,held,
+        pending,remaining,core,modeName(status.load()));
+    queueVolumeLog();
+}
+void pods::traceShared(bool raw){
+    mediaLog.line("volume shared raw=%d",raw);
     queueVolumeLog();
 }
 void pods::traceLower(float before,float target,long result){
@@ -46,11 +51,19 @@ void pods::traceStep(int key,bool repeat,unsigned sent,unsigned long error){
 }
 void pods::report(bool ready,int key,bool repeat){
     if(!key){
-        mediaLog.line("volume ready=%d",ready);
+        if (!ready && status == Status::recording)
+            mediaLog.line("volume ready=0 mode=unmute-recording reason=other-capture");
+        else if (!ready && status == Status::unmuted)
+            mediaLog.line("volume ready=0 reason=mic-unmuted");
+        else if (ready && status == Status::shared)
+            mediaLog.line("volume ready=1 mode=unmute");
+        else
+            mediaLog.line("volume ready=%d mode=%s",ready,modeName(status.load()));
         queueVolumeLog();
     }
     std::lock_guard lock(gate);
     state.volumeReady=ready;
+    state.volumeMode=static_cast<unsigned char>(status.load());
     if(key>0) ++state.volumeUp;
     if(key<0) ++state.volumeDown;
     if(repeat) ++state.repeats;

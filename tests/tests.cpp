@@ -1,6 +1,6 @@
 #include "session_audio.h"
 #include "trace.h"
-#include "volume_detector.h"
+#include "volume.h"
 #include <cassert>
 #include <cstdio>
 #include <vector>
@@ -75,6 +75,23 @@ int main(){
     button.cfg=Settings{};
     puts("Synthetic WPP filters: 9882 / 9888 / malformed / unplug OK");
     Settings defaults;
+    {
+        bool mute=true, recording=false;
+        int checks=0;
+        auto mode=[&]{
+            return pods::selectMode([&]{return mute;},[&]{++checks;return recording;});
+        };
+        assert(mode()==pods::Status::active && checks==0);
+        mute=false;
+        assert(mode()==pods::Status::shared);
+        recording=true;
+        assert(mode()==pods::Status::recording);
+        recording=false;
+        assert(mode()==pods::Status::shared);
+        mute=true;
+        assert(mode()==pods::Status::active && checks==3);
+        puts("Volume modes: mute, unmute, pause for recording, resume, mute OK");
+    }
     assert(defaults.valid() && defaults.logging==0 && defaults.volume==0);
     static_assert(offsetof(Settings,volume)==36);
     defaults.volume=1; assert(defaults.valid());
@@ -165,7 +182,7 @@ int main(){
         assert(pair(1,0,120,76)==-1);
         assert(pair(1,0,160,76)==0);
         assert(pair(-0.8f,0.6f,500,-125)==0);
-        assert(pair(1,0,810,76)==0);
+        assert(pair(1,0,810,76)==-1);
         assert(pair(-0.758f,0.652f,1100,-111)==0);
         assert(pair(0.635f,0.773f,1236,117)==-1);
         assert(pair(-0.84f,0.543f,1500,-129)==0);
@@ -196,7 +213,7 @@ int main(){
             assert(!soft.repeat(750*pods::ms));
             soft={};
             assert(!pair(-0.80f,0.60f,100,-level));
-            assert(!pair(1,0,420,level));
+            assert(pair(1,0,420,level)==-1);
             assert(!soft.repeat(600*pods::ms));
         }
         soft={};
@@ -250,6 +267,211 @@ int main(){
         // Replay rounded peak and NCC values from the idle false positive.
         auto idleProfile=p;
         idleProfile.down.level=235.38f;
+        idleProfile.up.level=6381.f;
+        pods::SharedDetector sharedDetector;
+        auto sample=[&](int t,float peak,float on,float off,float core=0){
+            pods::Edge e{};
+            e.time=t*pods::ms;
+            e.peak=peak;
+            return sharedDetector.classifyScores(e,idleProfile,on,off,core);
+        };
+        assert(sample(100,-256,.690f,-.141f)==0);
+        assert(sample(242,221,.152f,.614f)==-1);
+        assert(sample(365,-244,.671f,-.047f)==0);
+        assert(!sample(490,-427,-.059f,.530f)); // Same polarity cannot confirm release.
+        assert(!sharedDetector.repeat(1000*pods::ms));
+        assert(sample(1100,9441,.882f,.320f)==1);
+        assert(!sample(1239,-17062,.314f,.934f));
+        assert(sample(1400,-27398,.948f,.261f)==1);
+        assert(!sample(1494,-28359,.327f,.898f));
+        assert(sample(1588,-26163,.949f,.244f)==1);
+        assert(!sample(1698,26337,.281f,.934f));
+        assert(!sharedDetector.repeat(2200*pods::ms));
+        assert(!sample(2300,27000,.68f,.24f));
+        assert(sample(2500,-17862*pods::sharedRawScale,.951f,.199f)==1);
+        assert(!sample(2655,-76,.818f,-.469f));
+        assert(sharedDetector.repeat(3000*pods::ms)==1);
+        assert(!sample(3100,28826*pods::sharedRawScale,.157f,.983f));
+        assert(!sharedDetector.repeat(3300*pods::ms));
+        // Shared RAW with the microphone enabled. The largest
+        // lobe changed sign on four presses, but not the template match.
+        assert(sample(4000,2199,.861f,.368f)==1);
+        assert(sharedDetector.repeat(4500*pods::ms)==1);
+        assert(!sample(5229,-4485,.289f,.951f));
+        assert(!sharedDetector.repeat(5400*pods::ms));
+        assert(sample(6000,3467,.915f,.336f)==1);
+        assert(!sample(6155,-5487,.286f,.940f));
+        assert(sample(6651,2881,.895f,.370f)==1);
+        assert(!sample(6932,-4868,.279f,.943f));
+        assert(sample(7309,2752,.891f,.360f)==1);
+        assert(!sample(7465,-5392,.256f,.938f));
+        assert(!sample(7800,2752,.891f,.700f));
+        assert(!sample(7900,1420,.901f,.360f));
+        assert(!sharedDetector.repeat(8000*pods::ms));
+        idleProfile.down.shift=-10;
+        idleProfile.downRelease.shift=10;
+        pods::Edge shifted{};
+        shifted.time=8500*pods::ms;
+        shifted.peak=-129;
+        shifted.shift=6;
+        assert(!sharedDetector.classifyScores(shifted,idleProfile,.917f,.010f));
+        assert(!sharedDetector.repeat(8999*pods::ms));
+        assert(!sharedDetector.repeat(9000*pods::ms));
+        assert(sample(9100,143,.311f,.789f)==-1);
+        assert(!sharedDetector.repeat(9300*pods::ms));
+        assert(!sample(9500,-136,.836f,-.151f));
+        assert(sample(9670,193,.614f,.729f)==-1);
+        assert(!sharedDetector.repeat(10000*pods::ms));
+        assert(!sample(10300,-152,.955f,-.167f));
+        assert(!sample(10470,723,.283f,.768f));
+        assert(!sharedDetector.repeat(10800*pods::ms));
+        assert(!sample(11000,-70,.836f,-.151f));
+        assert(sample(11170,93,.614f,.729f)==-1);
+        assert(!sharedDetector.repeat(11600*pods::ms));
+        // Shared RAW: these clicks previously merged into one repeat train.
+        sharedDetector={};
+        assert(!sample(100,-133,.679f,.056f));
+        assert(sample(225,103,.590f,.701f)==-1);
+        assert(!sample(659,-104,.734f,-.298f));
+        assert(!sharedDetector.repeat(1159*pods::ms));
+        assert(sample(2157,139,.661f,.677f)==-1);
+        assert(!sharedDetector.repeat(2307*pods::ms));
+        assert(!sample(2968,-108,.800f,-.270f));
+        assert(sample(3094,115,.760f,.620f)==-1);
+        assert(!sample(3187,-130,.761f,-.021f));
+        assert(sample(3297,120,.691f,.611f)==-1);
+        assert(!sample(3375,-119,.771f,-.021f));
+        assert(!sharedDetector.repeat(3468*pods::ms));
+        assert(sample(3500,99,.784f,.542f)==-1);
+        assert(!sharedDetector.repeat(3900*pods::ms));
+        assert(!sample(4100,-105,.786f,-.054f));
+        assert(sample(4209,109,.677f,.474f)==-1);
+        assert(!sample(4500,-105,.730f,-.226f));
+        assert(sample(4670,146,.720f,.571f)==-1);
+        assert(!sample(4903,-101,.778f,-.263f));
+        assert(sample(5043,140,.743f,.582f)==-1);
+        assert(!sample(5076,-78,.118f,.669f));
+        assert(!sharedDetector.repeat(5600*pods::ms));
+        puts("Volume: separate shared minus taps, hold and release OK");
+        sharedDetector={};
+        assert(!sample(100,-121,.583f,.062f));
+        assert(sample(193,70,.503f,.628f)==-1);
+        assert(!sample(802,395,.516f,.291f));
+        assert(!sample(959,196,.441f,.734f));
+        assert(!sample(1269,-176,.665f,.293f));
+        assert(!sharedDetector.repeat(1769*pods::ms));
+        assert(sample(4205,274,.610f,.637f)==-1);
+        assert(!sharedDetector.repeat(4206*pods::ms));
+        assert(!sample(4407,-208,.569f,.478f));
+        assert(!sharedDetector.repeat(4907*pods::ms));
+        assert(sample(5822,303,.654f,.578f)==-1);
+        assert(!sharedDetector.repeat(5900*pods::ms));
+        assert(!sample(6009,-186,.634f,.206f));
+        assert(!sharedDetector.repeat(6509*pods::ms));
+        assert(sample(6944,203,.649f,.575f)==-1);
+        assert(!sharedDetector.repeat(7000*pods::ms));
+        assert(!sample(14000,-176,.665f,.293f));
+        assert(!sharedDetector.repeat(14500*pods::ms));
+        assert(!sample(14600,900,.20f,.30f));
+        assert(!sample(14700,274,.610f,.637f));
+        assert(!sharedDetector.repeat(14800*pods::ms));
+        sharedDetector={};
+        assert(!sample(100,-69,.526f,.320f));
+        assert(sample(257,78,.752f,.616f)==-1);
+        assert(!sharedDetector.repeat(700*pods::ms));
+        sharedDetector={};
+        assert(!sample(100,-60,.881f,.282f));
+        assert(!sharedDetector.repeat(600*pods::ms));
+        assert(!sharedDetector.repeat(1600*pods::ms));
+        pods::Edge noisy{};
+        noisy.time=2000*pods::ms;
+        noisy.peak=-150;
+        for(int i=0;i<pods::length;i++)
+            noisy.wave[pods::lag+i]=600*p.down.wave[i]+35;
+        assert(pods::coreMatch(noisy,p.down)>.99f);
+        assert(pods::coreMatch(noisy,p.downRelease)<.5f);
+        for(size_t i=0;i<noisy.wave.size();i++)
+            noisy.wave[i]=static_cast<float>(100*std::sin(i*.1));
+        assert(pods::coreMatch(noisy,p.down)==0);
+        pods::FrontEnd quietInput;
+        int captured=0;
+        for(int i=0;i<3000;i++)
+            quietInput.push(i>=1500 && i<1520?18.f:0.f,[&](const pods::Edge &){++captured;},10.f);
+        assert(captured==1);
+        // Low-gain shared mic: replay the full and short template scores.
+        sharedDetector={};
+        assert(!sample(100,-44,.642f,.057f,.741f));
+        assert(!sample(253,108,.396f,.196f,.470f));
+        assert(sample(285,35,.036f,.601f,.647f)==-1);
+        assert(!sample(500,-41,.752f,-.080f,.866f));
+        assert(sample(641,39,.307f,.455f,.686f)==-1);
+        assert(!sample(982,-48,.786f,-.127f,.929f));
+        assert(!sample(1100,-12,.526f,-.027f,0));
+        assert(!sharedDetector.repeat(1482*pods::ms));
+        assert(sample(1822,35,.292f,.722f,.914f)==-1);
+        assert(!sample(2975,-46,.786f,-.069f,.860f));
+        assert(sample(3629,31,.124f,.635f,.949f)==-1);
+        assert(!sample(5101,-53,.782f,-.029f,.804f));
+        assert(sample(5320,38,.258f,.629f,.872f)==-1);
+        assert(!sample(6000,-46,.521f,.170f,0));
+        assert(!sample(6120,38,.258f,.629f,.872f));
+        assert(!sample(7000,-41,.752f,-.080f,.866f));
+        assert(!sample(7120,38,.258f,.629f,.1f));
+        assert(!sharedDetector.repeat(7500*pods::ms));
+        assert(!sample(10700,38,.258f,.629f,.872f));
+        assert(!sample(11000,-53,.693f,-.026f,.838f));
+        assert(sample(11108,69,.159f,.392f,.699f)==-1);
+        assert(!sample(11500,-38,.736f,-.121f,.895f));
+        assert(sample(11609,34,.284f,.575f,.388f)==-1);
+        assert(!sample(11718,-30,.709f,-.073f,.871f));
+        assert(!sample(11811,31,.300f,.238f,.699f));
+        assert(!sharedDetector.repeat(12500*pods::ms));
+        sharedDetector={};
+        assert(!sample(100,-34,.716f,-.068f,.742f));
+        assert(sample(195,22,.008f,.692f,.812f)==-1);
+        assert(!sample(286,-26,.677f,-.044f,.706f));
+        assert(sample(396,52,.062f,.511f,.631f)==-1);
+        assert(!sample(1000,-47,.760f,-.094f,.876f));
+        assert(sample(1139,32,-.054f,.618f,.837f)==-1);
+        assert(!sample(1232,-33,.672f,-.165f,.882f));
+        assert(sample(1340,56,.137f,.479f,.543f)==-1);
+        assert(!sample(1433,-38,.728f,-.080f,.877f));
+        assert(sample(1571,-50,.112f,.573f,.430f)==-1);
+        assert(!sample(1648,-32,.684f,-.149f,.924f));
+        assert(sample(1773,72,.103f,.348f,.487f)==-1);
+        assert(!sample(1865,-26,.653f,-.055f,.832f));
+        assert(!sharedDetector.repeat(2400*pods::ms));
+        assert(!sample(4770,-26,.393f,.242f,.642f));
+        // Headset idle, Chrome session inactive: a 946 ms press was lost
+        // because its short-window correlation was only 0.619.
+        sharedDetector={};
+        assert(!sample(100,-32,.892f,-.141f,.538f));
+        assert(!sharedDetector.repeat(600*pods::ms));
+        assert(!sample(4200,-20,.185f,.285f,.515f));
+        assert(!sample(6122,-22,.505f,-.260f,.330f));
+        assert(!sample(6587,-57,.786f,.344f,.619f));
+        assert(!sharedDetector.repeat(7087*pods::ms));
+        assert(sample(7533,46,-.398f,.858f,.881f)==-1);
+        assert(!sharedDetector.repeat(8100*pods::ms));
+        assert(!sample(9000,-57,.786f,.344f,.619f));
+        assert(!sample(9150,46,.2f,.55f,.80f));
+        assert(!sharedDetector.repeat(9800*pods::ms));
+        assert(!sample(10000,-32,.892f,-.141f,.538f));
+        assert(sample(10150,31,.1f,.75f,.85f)==-1);
+        puts("Volume: quiet shared minus pairs, noise and timeout OK");
+        // An isolated impulse caused nine down steps in the shared stream.
+        for(float score : {.637f,.920f,1.f}) {
+            sharedDetector={};
+            assert(!sample(100,-105,score,-.075f));
+            assert(!sample(254,-12,.526f,-.027f));
+            for(int t=600;t<=12500;t+=150)
+                assert(!sharedDetector.repeat(t*pods::ms));
+            assert(!sample(12600,105,.1f,.95f));
+        }
+        puts("Volume: shared minus requires release, no repeats on isolated pulses OK");
+        idleProfile.down.shift=p.down.shift;
+        idleProfile.downRelease.shift=p.downRelease.shift;
+        puts("Volume: shared input gain, polarity, paired minus and release OK");
         pods::Detector idle;
         auto logged=[&](int t,float peak,float on,float off){
             pods::Edge e{};
@@ -268,6 +490,22 @@ int main(){
         logged(2014,98,.302f,.639f);
         assert(!idle.repeat(2500*pods::ms));
         puts("Volume: idle sequence and 14 ms transient produce no steps OK");
+        // Replay missed MUTE presses. Both need a clear release and must
+        // never start repeating just because the microphone went quiet.
+        auto mutedPair=[&](float peak,float on,float off,int duration,float end,float endOn,float endOff){
+            idle={};
+            logged(0,peak,on,off);
+            assert(!idle.repeat(500*pods::ms));
+            pods::Edge e{};
+            e.time=duration*pods::ms;
+            e.peak=end;
+            assert(idle.classifyScores(e,idleProfile,endOn,endOff)==-1);
+            assert(!idle.repeat(e.time+500*pods::ms));
+        };
+        mutedPair(-65,.700f,.364f,3851,46,.366f,.770f);
+        mutedPair(-50,.593f,-.154f,1445,58,.315f,.652f);
+        mutedPair(-67,.676f,.337f,4631,95,-.062f,.781f);
+        puts("MUTE: marginal presses confirmed on release only OK");
         // Replay the two missed minus holds using the logged press/release scores.
         auto replayHold=[&](float peak,float on,float off,int duration,float releasePeak,
                             float releaseOn,float releaseOff){

@@ -202,8 +202,8 @@ void edit(){
         }
         if(i==9 || c.volume){
             color(14);
-            consolePrint(L"  Программа занимает вход гарнитуры и получает звук даже при MUTE.\n"
-                         L"  Другие приложения не смогут открыть микрофон EarPods.\n");
+            consolePrint(L"  При MUTE программа занимает вход и получает звук гарнитуры.\n"
+                         L"  Без MUTE кнопки ± на паузе, пока другая программа пишет звук.\n");
         }
         color(8); consolePrint(L"\n  ↑↓ Выбор    ←→ Изменить    Enter Принять    Esc Отмена\n");
         menuFrame.show();
@@ -451,8 +451,8 @@ int wmain(int argc,wchar_t**argv){
         printf("driver=%ls pending=%d autostart=%d taskError=%08lX PID=%lu mapped=%d ETW=%d error=%lu mediaError=%lu presses=%lu lost=%lu logging=%d volume=%d\n",
             driver().c_str(),pending(),enabled,(unsigned long)hr,s.pid,ok,s.active,s.error,s.mediaError,s.presses,s.lost,settings().logging,settings().volume);
         if(ok && settings().volume)
-            printf("volumeReady=%d upSteps=%u downSteps=%u repeats=%u\n",
-                   s.volumeReady,s.volumeUp,s.volumeDown,s.repeats);
+            printf("volumeReady=%d upSteps=%u downSteps=%u repeats=%u mode=%s\n",
+                   s.volumeReady,s.volumeUp,s.volumeDown,s.repeats,pods::modeName(static_cast<pods::Status>(s.volumeMode)));
         if(s.candidates){
             wchar_t guid[40]; StringFromGUID2(s.lastProvider,guid,40);
             printf("candidates=%u provider=%ls id=%u value=%08X\n",s.candidates,guid,s.lastId,s.lastValue);

@@ -43,13 +43,13 @@ struct FrontEnd {
     float peak{};
     static constexpr float threshold = 30.f;
     float at(int64_t i) const { return ring[i & 2047]; }
-    template <class F> void push(float sample, F &&emit) {
+    template <class F> void push(float sample, F &&emit, float trigger = threshold) {
         double v = 0.01440144035 * sample + z1;
         z1 = 0.02880288069 * sample + 1.632993162 * v + z2;
         z2 = 0.01440144035 * sample - 0.6905989232 * v;
         float value = static_cast<float>(v);
         ring[clock & 2047] = value;
-        if (clock >= 20 * ms && std::abs(value) > std::max(threshold, std::abs(peak))) {
+        if (clock >= 20 * ms && std::abs(value) > std::max(trigger, std::abs(peak))) {
             peak = value;
             pos = clock;
         }
@@ -188,6 +188,7 @@ inline bool withinVolumeRange(int key, float level) {
 
 // Schedule repeats in capture time so a stalled stream cannot generate steps.
 struct Detector {
+    float trigger() const { return FrontEnd::threshold; }
     int held{};
     int64_t since{}, nextRepeat{};
     // A missed release must not keep sending commands indefinitely.
@@ -233,8 +234,26 @@ struct Detector {
         const auto &press = up ? profile.up : profile.down;
         const auto &release = up ? profile.upRelease : profile.downRelease;
         // Quiet minus clicks can have a release below 35% of the reference.
-        if (weakDown >= 0 && edge.time - weakDown > (softHold ? 650 : 300) * ms)
-            weakDown = -1;
+        if (weakDown >= 0 && edge.time - weakDown > 300 * ms) {
+            // A quiet hold may have no repeat. Accept exactly one confirmed
+            // release, never infer a held key from an ambiguous pulse alone.
+            if (!up && edge.time - weakDown <= 12000 * ms &&
+                weakLevel >= 0.20f * press.level && weakLevel <= 1.2f * press.level &&
+                (plusReleased < 0 || weakDown - plusReleased >= 400 * ms)) {
+                if (amplitude < 0.11f * press.level)
+                    return 0;
+                if (edge.peak > 0 && off >= 0.65f && off > on + 0.30f &&
+                    amplitude >= 0.5f * weakLevel && amplitude <= 2.f * weakLevel) {
+                    weakDown = -1;
+                    softHold = false;
+                    lastRelease = edge.time;
+                    held = remaining = 0;
+                    return -1;
+                }
+            }
+            if (!softHold || edge.time - weakDown > 650 * ms)
+                weakDown = -1;
+        }
         // A faint release can stop a repeat without qualifying as a new press.
         bool minusActive = (held == -1 && remaining) || weakDown >= 0;
         if (minusActive && up) {
@@ -308,7 +327,9 @@ struct Detector {
                 // The same remote produced peaks from 53 to 235 at different gains.
                 bool distinct = on >= 0.66f && on > off + 0.28f &&
                                 amplitude >= 0.17f * press.level;
-                if (distinct || (on >= 0.70f && on > off + 0.25f && amplitude >= 0.21f * press.level)) {
+                const bool pairOnly = on >= 0.58f && on > off + 0.40f &&
+                                      amplitude >= 0.20f * press.level && !afterPlus && !remaining;
+                if (pairOnly || distinct || (on >= 0.70f && on > off + 0.25f && amplitude >= 0.21f * press.level)) {
                     if (softHold && weakDown >= 0 && edge.time - weakDown < 500 * ms)
                         return 0;
                     // A release can ring like a weak minus 32-62 ms later.

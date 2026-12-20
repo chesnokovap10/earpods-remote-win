@@ -99,6 +99,7 @@ struct State {
     uint64_t total;
     Entry ring[64];
     bool volumeReady;
+    unsigned char volumeMode;
     unsigned volumeUp,volumeDown,repeats;
 };
 // Read-only snapshots for the status command.
