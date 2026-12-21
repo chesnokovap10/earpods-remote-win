@@ -51,7 +51,7 @@ struct Tone {
 };
 inline const Tone& waveform(Cue cue){
     static const Tone tones[]={{84,1180},{156,1450,900,26000},{106,1350,1750},
-                               {300,880,1560,25500},{300,1560,880,25500}};
+                               {300,880,1560,25500},{100,1560,880,25500}};
     return tones[static_cast<unsigned>(cue)];
 }
 inline bool playCue(Cue cue, bool wait=false){

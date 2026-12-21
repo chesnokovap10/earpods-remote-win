@@ -79,7 +79,7 @@ int main(){
         assert(tone.samples[0]==0 && tone.samples[tone.header.bytes/2-1]==0);
         auto peak=*std::max_element(tone.samples.begin(),tone.samples.end());
         if(cue==Cue::enabled || cue==Cue::disabled){
-            assert(tone.header.bytes==300*48);
+            assert(tone.header.bytes==(cue==Cue::enabled?300u:100u)*48);
             assert(peak>21500 && peak<=25500);
         } else if(cue==Cue::low) assert(peak>22000 && peak<=26000);
         else assert(peak>11500 && peak<=13500);
