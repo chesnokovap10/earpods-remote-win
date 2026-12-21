@@ -3,12 +3,17 @@
 #include <cstdint>
 #include <algorithm>
 
+constexpr int toggleVolume=5;
 struct Settings {
     // single, double, triple, hold, gap, hold threshold, debounce, flush
-    int v[8]{1,2,3,0,800,4000,20,5};
+    int v[8]{1,2,3,toggleVolume,800,4000,20,5};
     int logging=0;
+    int volume=0;
+    int volumeStep=5;
+    int buttonSounds=1;
+    static constexpr int maxVolumeStep=10;
     static constexpr int lo[]{0,0,0,0,100,300,0,1};
-    static constexpr int hi[]{4,4,4,4,800,6000,50,50};
+    static constexpr int hi[]{4,4,4,toggleVolume,800,6000,50,50};
     static constexpr int step[]{1,1,1,1,10,50,5,1};
     void adjust(int row,int direction) {
         if(row>=0 && row<8){
@@ -16,10 +21,17 @@ struct Settings {
             if(v[row]>hi[row]) v[row]=lo[row];
             if(v[row]<lo[row]) v[row]=hi[row];
         } else if(row==8) logging=!logging;
+        else if(row==9) volume=!volume;
+        else if(row==10){
+            volumeStep+=direction;
+            if(volumeStep>maxVolumeStep) volumeStep=1;
+            if(volumeStep<1) volumeStep=maxVolumeStep;
+        } else if(row==11) buttonSounds=!buttonSounds;
     }
     bool valid() const {
         for(int i=0;i<8;i++) if(v[i]<lo[i] || v[i]>hi[i]) return false;
-        return logging==0 || logging==1;
+        return (logging==0 || logging==1) && (volume==0 || volume==1) &&
+               (buttonSounds==0 || buttonSounds==1) && volumeStep>=1 && volumeStep<=maxVolumeStep;
     }
 };
 
@@ -33,6 +45,13 @@ struct Button {
     template<class Emit>
     void advance(int64_t now, Emit emit) {
         if(down>=0 && now-down>=10000000) { reset(); emit(Reset,0); return; }
+        // Toggle while still held. Consuming the click prevents a second
+        // action on release, including a delayed UP in the same ETW batch.
+        if(count==1 && down>=0 && cfg.v[3]==toggleVolume && now-down>=cfg.v[5]*1000LL){
+            count=0;
+            emit(Hold,cfg.v[5]);
+            return;
+        }
         if(!count || now-anchor<cfg.v[4]*1000LL) return;
         if(count==1 && down>=0) return;
         emit(count==2?Double:Single,0);

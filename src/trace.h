@@ -20,6 +20,21 @@ uint64_t copyPending(const T (&ring)[N],T (&out)[N],uint64_t cursor,uint64_t tot
     for(auto i=cursor;i<total;++i) out[i%N]=ring[i%N];
     return cursor;
 }
+// Protected by gate. Volume steps must not enter the playback command queue.
+struct MonitorEntry {
+    Entry event{};
+    int volume{};
+    bool repeat{}, sharedInput{};
+};
+struct MonitorHistory {
+    MonitorEntry ring[64]{};
+    uint64_t total{};
+    void volume(int key,bool repeat,bool sharedInput){
+        auto& row=ring[total++%64];
+        row={{},key,repeat,sharedInput};
+        GetLocalTime(&row.event.time);
+    }
+} history;
 Button button;
 int64_t freq;
 int64_t qpc(){ LARGE_INTEGER t; QueryPerformanceCounter(&t); return t.QuadPart; }
@@ -36,6 +51,7 @@ void record(Kind k,int held,double delay=0){
     auto& e=playbackRing[state.total++%64];
     e={ {},k,action,held,delay,GetTickCount64() };
     GetLocalTime(&e.time);
+    history.ring[history.total++%64]={e};
     if(k==Down) state.presses++;
     publish();
     if(wake) SetEvent(wake);

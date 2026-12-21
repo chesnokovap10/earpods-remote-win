@@ -142,11 +142,12 @@ void header(bool buffered=false){
     color(11);
     consolePrint(L"\n  EarPods Remote    /    %hs\n\n",buildCommit); color();
 }
-void showStatus(bool enabled,HRESULT hr){
+State showStatus(bool enabled,HRESULT hr,pods::Status volume){
     color(running?10:7);
     consolePrint(L"  Слушатель    %ls\n",running?L"Запущен":L"Остановлен");
     color();
     consolePrint(L"  Автозапуск   %ls\n",FAILED(hr)?L"Планировщик недоступен":enabled?L"Включён":L"Отключён");
+    if(volume!=pods::Status::off) consolePrint(L"  Громкость ±  %ls\n",pods::description(volume));
     Codec codec;
     auto ver=driver(&codec);
     consolePrint(L"  Realtek      %ls %ls\n",codec==Codec::acer255?L"ALC255":
@@ -161,26 +162,32 @@ void showStatus(bool enabled,HRESULT hr){
         consolePrint(L"  Процесс      PID %lu   сеанс %lu   код медиа %lu\n",s.pid,s.session,s.mediaError);
         if(codec!=Codec::acer255 && s.error==5) consolePrint(L"  Проверьте права ETW и группу «Пользователи журналов производительности».\n");
     }
+    return s;
 }
-void printEntry(const Entry& e,int width){
+void printEntry(const MonitorEntry& row,int width){
+    const auto& e=row.event;
     auto t=e.time;
     wchar_t detail[128]{},line[256]{};
     auto label=kinds[e.kind];
-    if(e.kind==Up) swprintf_s(detail,L" %4d мс   задержка %.2f мс",e.held,e.delay);
+    if(row.volume){
+        label=row.volume>0?L"VOL +":L"VOL −";
+        swprintf_s(detail,L"  %ls    %ls",row.repeat?L"повтор":L"шаг",row.sharedInput?L"UNMUTE":L"MUTE");
+    }else if(e.kind==Up) swprintf_s(detail,L" %4d мс   задержка %.2f мс",e.held,e.delay);
     else if(e.kind==Down) swprintf_s(detail,L"   задержка %.2f мс",e.delay);
     else if(e.kind!=Reset) swprintf_s(detail,L"  →  %ls",actions[e.action]);
     swprintf_s(line,L"  %02u:%02u:%02u.%03u    %-9ls%ls",t.wHour,t.wMinute,t.wSecond,t.wMilliseconds,label,detail);
-    color(e.action?10:7);
+    color(row.volume?11:e.action?10:7);
     consolePrint(L"%-*ls\n",width,line);
     color();
 }
 void monitor(){
     struct Counters {
         DWORD presses,lost,error;
+        unsigned up,down,repeats;
         bool active;
         bool operator==(const Counters&) const = default;
     } last{};
-    Entry events[64];
+    MonitorEntry events[64];
     uint64_t cursor=0;
     int width=0;
     header();
@@ -190,10 +197,10 @@ void monitor(){
         uint64_t end;
         {
             std::lock_guard lock(gate);
-            now={state.presses,state.lost,state.error,state.active};
-            end=state.total;
+            now={state.presses,state.lost,state.error,state.volumeUp,state.volumeDown,state.repeats,state.active};
+            end=history.total;
             if(!width && end>12) cursor=end-12;
-            cursor=copyPending(playbackRing,events,cursor,end);
+            cursor=copyPending(history.ring,events,cursor,end);
         }
         while(cursor<end){
             printEntry(events[cursor++%64],width);
@@ -201,8 +208,8 @@ void monitor(){
         }
         if(!width || now!=last){
             wchar_t line[192]{};
-            int n=swprintf_s(line,L"  Центр %ls · %lu   потери %lu   код %lu",
-                             now.active?L"Вкл":L"Выкл",now.presses,now.lost,now.error);
+            int n=swprintf_s(line,L"  Центр %ls · %lu   + %u   − %u   повторов %u   потери %lu   код %lu",
+                             now.active?L"Вкл":L"Выкл",now.presses,now.up,now.down,now.repeats,now.lost,now.error);
             consolePrint(L"%-*ls\r",width,line);
             width=n;
             last=now;
@@ -213,11 +220,12 @@ void monitor(){
 }
 void edit(){
     const wchar_t* labels[]={L"Один клик",L"Два клика",L"Три клика",L"Удержание",L"Интервал кликов",
-        L"Порог удержания",L"Антидребезг",L"Интервал опроса",L"Логирование",
-        L"Значения по умолчанию",L"Назад"};
+        L"Порог удержания",L"Антидребезг",L"Интервал опроса",L"Логирование",L"Громкость ± (микрофон)",
+        L"Шаг громкости",L"Озвучивание кнопок",L"Значения по умолчанию",L"Назад"};
     constexpr int count=_countof(labels);
     int i=0;
     for(;;){
+        auto revision=settingsRevision.load();
         auto c=settings();
         header(true);
         for(int j=0;j<count;j++){
@@ -225,21 +233,33 @@ void edit(){
             consolePrint(L"  %lc %-25ls",i==j?L'›':L' ',labels[j]);
             if(j<4) consolePrint(L"  %ls",actions[c.v[j]]);
             else if(j<8) consolePrint(L"  %d мс",c.v[j]);
+            else if(j==11) consolePrint(L"  %ls",c.buttonSounds?L"Вкл":L"Выкл");
+            else if(j==10) consolePrint(L"  %d%%",c.volumeStep);
+            else if(j==9) consolePrint(L"  %ls",c.volume?L"Вкл":L"Выкл");
             else if(j==8) consolePrint(L"  %ls",c.logging?L"Вкл":L"Выкл");
             consolePrint(L"\n");
+        }
+        if(i==9 || c.volume){
+            color(14);
+            consolePrint(L"  При MUTE программа занимает вход и получает звук гарнитуры.\n"
+                         L"  Без MUTE кнопки ± на паузе, пока другая программа пишет звук.\n");
         }
         color(8); consolePrint(L"\n  ↑↓ Выбор    ←→ Изменить    Enter Выбрать    Esc Назад\n  Изменения применяются сразу.\n");
         menuFrame.show();
         int k;
-        do { k=key(200); } while(!k && WaitForSingleObject(shutdownEvent,0)==WAIT_TIMEOUT);
+        do { k=key(200); } while(!k && revision==settingsRevision && WaitForSingleObject(shutdownEvent,0)==WAIT_TIMEOUT);
         if(WaitForSingleObject(shutdownEvent,0)!=WAIT_TIMEOUT || k==27 || (k==13 && i==count-1)) return;
         if(k==upKey){i=(i+count-1)%count;continue;}
         if(k==downKey){i=(i+1)%count;continue;}
         if(k!=leftKey && k!=rightKey && k!=13) continue;
         if(i==count-1 || (i==count-2 && k!=13)) continue;
+        std::unique_lock lock(settingsGate);
+        c=settings();
         if(i==count-2) c={};
         else c.adjust(i,k==leftKey?-1:1);
-        if(auto rc=applySettings(c)) pauseMenu(rc);
+        auto rc=applySettings(c);
+        lock.unlock();
+        if(rc) pauseMenu(rc);
     }
 }
 
@@ -252,7 +272,7 @@ bool confirmUninstall(){
         color();
         consolePrint(L"  Слушатель остановится. Будут безвозвратно удалены\n"
                      L"  установленная копия EarPods Remote, автозапуск,\n"
-                     L"  настройки и журналы.\n\n");
+                     L"  настройки, калибровка громкости и журналы.\n\n");
         color(yes?7:11);
         consolePrint(L"  %lc Нет, отменить\n",yes?L' ':L'›');
         color(yes?12:7);
@@ -293,7 +313,9 @@ void menu(){
     bool enabled=false;
     HRESULT hr=tasks.status(enabled);
     while(WaitForSingleObject(shutdownEvent,0)==WAIT_TIMEOUT){
-        header(true); showStatus(enabled,hr);
+        const auto volume=pods::status.load();
+        header(true);
+        const auto shown=showStatus(enabled,hr,volume);
         bool allowed[]={!enabled,enabled,!running,running,running,true,running,true,true,true,true};
         static_assert(_countof(allowed)==count);
         if(!allowed[i]) i=running?6:2;
@@ -305,7 +327,16 @@ void menu(){
         color(7); consolePrint(L"\n  ↑↓ Выбор    Enter Выполнить    Esc Закрыть меню\n");
 
         menuFrame.show();
-        int k=key();
+        // Only rebuild the frame when the displayed capture state changes or a key arrives.
+        int k;
+        do {
+            k=key(running ? 75 : INFINITE);
+            if(!k && running){
+                const auto current=snapshot();
+                if(current.active!=shown.active || current.error!=shown.error ||
+                   current.lost!=shown.lost || current.mediaError!=shown.mediaError) break;
+            }
+        } while(!k && pods::status.load()==volume && WaitForSingleObject(shutdownEvent,0)==WAIT_TIMEOUT);
         if(k==27 || (k==13 && i==8)) return;
         if(k==upKey || k==downKey){
             do{i=(i+(k==upKey?count-1:1))%count;}while(!allowed[i]);
@@ -338,7 +369,7 @@ void menu(){
         }else if(i==5) edit();
         else if(i==6) monitor();
         else {
-            header(); hr=tasks.status(enabled); showStatus(enabled,hr);
+            header(); hr=tasks.status(enabled); showStatus(enabled,hr,pods::status.load());
             auto c=settings();
             consolePrint(L"\n  Интервал кликов %d мс, удержание %d мс, опрос %d мс\n",c.v[4],c.v[5],c.v[7]);
             consolePrint(L"  Удержание → %ls\n",actions[c.v[3]]);
@@ -449,7 +480,7 @@ int run(bool background,bool monitorFirst=false){
     auto endpoints=new Endpoints;
     if(SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,IID_PPV_ARGS(&devices))))
         devices->RegisterEndpointNotificationCallback(endpoints);
-    if(background || monitorFirst) startListening();
+    startListening();
     std::jthread ui;
     HANDLE events[]={shutdownEvent,menuDone,showMenu};
     for(;;){
@@ -510,8 +541,12 @@ int wmain(int argc,wchar_t**argv){
         printf("gapMs=%d holdMs=%d holdAction=%s ",
                cfg.v[4],cfg.v[5],actionName[cfg.v[3]]);
         printf("exeCommit=%s source=%s active=%d ",buildCommit,acer?"RtCOM":"ETW",s.active);
-        printf("driver=%ls pending=%d autostart=%d taskError=%08lX PID=%lu mapped=%d ETW=%d error=%lu mediaError=%lu presses=%lu lost=%lu logging=%d\n",
-            version.c_str(),pending(),enabled,(unsigned long)hr,s.pid,ok,!acer && s.active,s.error,s.mediaError,s.presses,s.lost,cfg.logging);
+        printf("driver=%ls pending=%d autostart=%d taskError=%08lX PID=%lu mapped=%d ETW=%d error=%lu mediaError=%lu presses=%lu lost=%lu logging=%d volume=%d volumeStep=%d buttonSounds=%d\n",
+            version.c_str(),pending(),enabled,(unsigned long)hr,s.pid,ok,!acer && s.active,s.error,s.mediaError,s.presses,s.lost,cfg.logging,cfg.volume,cfg.volumeStep,cfg.buttonSounds);
+        if(pods::hardware(codec).file) printf("volumeProfile=%ls\n",pods::hardware(codec).file);
+        if(ok && cfg.volume)
+            printf("volumeReady=%d upSteps=%u downSteps=%u repeats=%u mode=%s\n",
+                   s.volumeReady,s.volumeUp,s.volumeDown,s.repeats,pods::modeName(static_cast<pods::Status>(s.volumeMode)));
         if(s.candidates){
             wchar_t guid[40]; StringFromGUID2(s.lastProvider,guid,40);
             printf("candidates=%u provider=%ls id=%u value=%08X\n",s.candidates,guid,s.lastId,s.lastValue);

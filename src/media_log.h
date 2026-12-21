@@ -58,5 +58,5 @@ struct MediaLog {
     }
 };
 inline thread_local MediaLog mediaLog;
-constexpr const char* actionName[]={"off","PlayPause","Next","Previous","Stop"};
+constexpr const char* actionName[]={"off","PlayPause","Next","Previous","Stop","ToggleVolume"};
 constexpr const char* gestureName[]={"DOWN","UP","SINGLE","DOUBLE","TRIPLE","HOLD","RESET"};

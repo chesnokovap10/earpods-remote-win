@@ -22,6 +22,7 @@
 #include <string>
 #include <vector>
 #include "button.h"
+#include "codec.h"
 
 using std::wstring;
 #ifndef EARPODS_COMMIT
@@ -32,11 +33,11 @@ using std::wstring;
 constexpr char buildCommit[]="#" PODS_STRING(EARPODS_COMMIT);
 
 constexpr auto taskPrefix=L"EarPodsRemote-";
-constexpr auto sectionName=L"Local\\EarPodsRemote.State.v7";
+constexpr auto sectionName=L"Local\\EarPodsRemote.State.v8";
 constexpr auto showName=L"Local\\EarPodsRemote.Menu.v4";
 constexpr auto stopName=L"Local\\EarPodsRemote.Stop.v4";
 constexpr auto regPath=L"SOFTWARE\\EarPodsRemote";
-constexpr const wchar_t* actions[]={L"Отключено",L"Play / Pause",L"Next",L"Previous",L"Stop"};
+constexpr const wchar_t* actions[]={L"Отключено",L"Play / Pause",L"Next",L"Previous",L"Stop",L"Вкл/выкл громкость ±"};
 constexpr const wchar_t* kinds[]={L"DOWN",L"UP",L"SINGLE",L"DOUBLE",L"TRIPLE",L"HOLD",L"Сброс"};
 
 struct Handle {
@@ -59,21 +60,25 @@ wstring folder(){
     return dir+L"\\Programs\\EarPodsRemote";
 }
 wstring installed(){ return folder()+L"\\EarPodsRemote.exe"; }
-// Earlier releases stored up to two extra integers after logging.
+// Older layouts omit trailing settings. Keep defaults for missing fields.
 inline Settings decodeSettings(const int* data,DWORD size){
     Settings cfg;
-    if(size<sizeof cfg.v || size>sizeof cfg+2*sizeof(int) || size%sizeof(int)) return {};
-    memcpy(&cfg,data,std::min<size_t>(size,sizeof cfg));
-    if(size>sizeof cfg && cfg.v[3]==5) cfg.v[3]=0; // Retired hold action.
+    if(size<sizeof cfg.v || size>sizeof cfg || size%sizeof(int)) return {};
+    memcpy(&cfg,data,size);
+    if(cfg.volumeStep<1 || cfg.volumeStep>Settings::maxVolumeStep) cfg.volumeStep=Settings{}.volumeStep;
+    // Migrate an unassigned hold once. A later explicit Off stays off.
+    if(size<sizeof cfg && (cfg.v[3]==0 || cfg.v[3]==toggleVolume)){
+        cfg.v[3]=toggleVolume;
+        cfg.v[5]=4000;
+    }
     return cfg.valid()?cfg:Settings{};
 }
 Settings settings(){
-    int data[sizeof(Settings)/sizeof(int)+2]{};
+    int data[sizeof(Settings)/sizeof(int)]{};
     DWORD size=sizeof data;
     if(RegGetValueW(HKEY_CURRENT_USER,regPath,L"Settings",RRF_RT_REG_BINARY,nullptr,data,&size)) return {};
     return decodeSettings(data,size);
 }
-enum class Codec { unknown, alc294, acer255 };
 inline Codec identifyCodec(const wchar_t* id){
     if(wcsstr(id,L"VEN_10EC&DEV_0255&SUBSYS_10251434")) return Codec::acer255;
     if(wcsstr(id,L"VEN_10EC&DEV_0294")) return Codec::alc294;
@@ -117,6 +122,9 @@ struct State {
     unsigned candidates, lastValue, lastId;
     GUID lastProvider;
     uint64_t total;
+    bool volumeReady;
+    unsigned char volumeMode;
+    unsigned volumeUp,volumeDown,repeats;
 };
 // Read-only snapshots for the status command.
 struct Shared { volatile LONG revision; State data; };
