@@ -32,7 +32,7 @@ using std::wstring;
 constexpr char buildCommit[]="#" PODS_STRING(EARPODS_COMMIT);
 
 constexpr auto taskPrefix=L"EarPodsRemote-";
-constexpr auto sectionName=L"Local\\EarPodsRemote.State.v6";
+constexpr auto sectionName=L"Local\\EarPodsRemote.State.v7";
 constexpr auto showName=L"Local\\EarPodsRemote.Menu.v4";
 constexpr auto stopName=L"Local\\EarPodsRemote.Stop.v4";
 constexpr auto regPath=L"SOFTWARE\\EarPodsRemote";
@@ -59,35 +59,55 @@ wstring folder(){
     return dir+L"\\Programs\\EarPodsRemote";
 }
 wstring installed(){ return folder()+L"\\EarPodsRemote.exe"; }
-Settings settings(){
+// Earlier releases stored up to two extra integers after logging.
+inline Settings decodeSettings(const int* data,DWORD size){
     Settings cfg;
-    DWORD size=sizeof cfg;
-    if(RegGetValueW(HKEY_CURRENT_USER,regPath,L"Settings",RRF_RT_REG_BINARY,nullptr,&cfg,&size)
-       || (size!=sizeof cfg && size!=offsetof(Settings,volume) && size!=sizeof cfg.v) || !cfg.valid()) return {};
-    return cfg;
+    if(size<sizeof cfg.v || size>sizeof cfg+2*sizeof(int) || size%sizeof(int)) return {};
+    memcpy(&cfg,data,std::min<size_t>(size,sizeof cfg));
+    if(size>sizeof cfg && cfg.v[3]==5) cfg.v[3]=0; // Retired hold action.
+    return cfg.valid()?cfg:Settings{};
 }
-wstring driver(){
+Settings settings(){
+    int data[sizeof(Settings)/sizeof(int)+2]{};
+    DWORD size=sizeof data;
+    if(RegGetValueW(HKEY_CURRENT_USER,regPath,L"Settings",RRF_RT_REG_BINARY,nullptr,data,&size)) return {};
+    return decodeSettings(data,size);
+}
+enum class Codec { unknown, alc294, acer255 };
+inline Codec identifyCodec(const wchar_t* id){
+    if(wcsstr(id,L"VEN_10EC&DEV_0255&SUBSYS_10251434")) return Codec::acer255;
+    if(wcsstr(id,L"VEN_10EC&DEV_0294")) return Codec::alc294;
+    return Codec::unknown;
+}
+wstring driver(Codec* codec=nullptr){
+    if(codec) *codec=Codec::unknown;
     ULONG len=0;
     constexpr ULONG flags=CM_GETIDLIST_FILTER_PRESENT|CM_GETIDLIST_FILTER_ENUMERATOR;
     if(CM_Get_Device_ID_List_SizeW(&len,L"HDAUDIO",flags)!=CR_SUCCESS) return {};
     std::vector<wchar_t> list(len);
     if(CM_Get_Device_ID_ListW(L"HDAUDIO",list.data(),len,flags)!=CR_SUCCESS) return {};
     for(auto p=list.data();*p;p+=wcslen(p)+1){
-        if(!wcsstr(p,L"VEN_10EC&DEV_0294")) continue;
+        auto found=identifyCodec(p);
+        if(found==Codec::unknown) continue;
         DEVINST id; DEVPROPTYPE type;
         wchar_t ver[128]{}; ULONG size=sizeof ver;
         if(!CM_Locate_DevNodeW(&id,p,0) &&
-           !CM_Get_DevNode_PropertyW(id,&DEVPKEY_Device_DriverVersion,&type,(PBYTE)ver,&size,0))
+           !CM_Get_DevNode_PropertyW(id,&DEVPKEY_Device_DriverVersion,&type,(PBYTE)ver,&size,0)){
+            if(codec) *codec=found;
             return ver;
+        }
     }
     return {};
+}
+inline bool knownDriver(Codec codec,const wstring& version){
+    return (codec==Codec::acer255 && version==L"6.0.9003.1") ||
+           (codec==Codec::alc294 && (version==L"6.0.9882.1" || version==L"6.0.9888.1"));
 }
 
 struct Entry {
     SYSTEMTIME time;
     Kind kind;
     int action,held;
-    bool fastPause;
     double delay;
     ULONGLONG created;
 };
@@ -97,9 +117,6 @@ struct State {
     unsigned candidates, lastValue, lastId;
     GUID lastProvider;
     uint64_t total;
-    bool volumeReady;
-    unsigned char volumeMode;
-    unsigned volumeUp,volumeDown,repeats;
 };
 // Read-only snapshots for the status command.
 struct Shared { volatile LONG revision; State data; };

@@ -1,9 +1,7 @@
 #pragma once
 #include "trace.h"
-#define PODS_UI
-#include "volume.h"
+#include "manager.h"
 #include "playback.h"
-#include "session_audio.h"
 #include <wtsapi32.h>
 
 Handle shutdownEvent,showMenu;
@@ -14,68 +12,25 @@ State snapshot(){
     std::lock_guard lock(gate);
     return state;
 }
-// Keep disk I/O and log rotation on the media thread.
-std::string volumeLines;
-void queueVolumeLog(){
-    if(mediaLog.pending.empty()) return;
-    std::lock_guard lock(gate);
-    if(volumeLines.empty()) volumeLines.swap(mediaLog.pending);
-    else if(volumeLines.size()<32768) volumeLines+=mediaLog.pending;
-    mediaLog.pending.clear();
-    SetEvent(wake);
-}
-void pods::traceEdge(const Edge &edge,const Profile &profile,EdgeScores scores,
-                     int held,bool pending,int remaining,int key){
-    if(!loggingEnabled) return;
-    const auto amplitude=std::abs(edge.peak);
-    const auto [plus,on,off]=scores;
-    const auto& press=plus?profile.up:profile.down;
-    const auto& release=plus?profile.upRelease:profile.downRelease;
-    float core = status==Status::shared ? coreMatch(edge,plus || edge.peak<0 ? press : release) : 0;
-    if(!key && amplitude<100 && std::max({on,off,core})<0.48f) return;
-    mediaLog.line("volume candidate=%c peak=%.0f ratio=%.3f press=%.3f release=%.3f key=%d held=%d pending=%d left=%d core=%.3f mode=%s",
-        plus?'+':'-',edge.peak,amplitude/press.level,on,off,key,held,
-        pending,remaining,core,modeName(status.load()));
-    queueVolumeLog();
-}
-void pods::traceShared(bool raw){
-    mediaLog.line("volume shared raw=%d mode=unmute",raw);
-    queueVolumeLog();
-}
-void pods::traceLower(float before,float target,long result){
-    mediaLog.line("volume step=- repeat=1 before=%.2f target=%.2f HRESULT=%08lX mode=%s",before,target,result,modeName(status.load()));
-    queueVolumeLog();
-}
-void pods::traceStep(int key,bool repeat,unsigned sent,unsigned long error){
-    mediaLog.line("volume step=%c repeat=%d sent=%u/2 error=%lu mode=%s",key>0?'+':'-',repeat,sent,error,modeName(status.load()));
-    queueVolumeLog();
-}
-void pods::report(bool ready,int key,bool repeat){
-    if(!key){
-        if (!ready && status == Status::recording)
-            mediaLog.line("volume ready=0 mode=unmute-recording reason=other-capture");
-        else if (!ready && status == Status::unmuted)
-            mediaLog.line("volume ready=0 mode=unmute reason=mic-unmuted");
-        else if (ready && status == Status::shared)
-            mediaLog.line("volume ready=1 mode=unmute");
-        else
-            mediaLog.line("volume ready=%d mode=%s",ready,modeName(status.load()));
-        queueVolumeLog();
+DWORD applySettings(Settings cfg){
+    auto old=settings();
+    auto rc=saveSettings(cfg);
+    if(!rc && running){
+        loggingEnabled=cfg.logging!=0;
+        SetEvent(wake);
+        if(cfg.v[7]!=old.v[7]) SetEvent(refresh);
+        else if(!std::equal(std::begin(cfg.v),std::end(cfg.v),std::begin(old.v))){
+            std::lock_guard lock(gate);
+            cancelClicks();
+            std::copy_n(cfg.v,7,button.cfg.v);
+        }
     }
-    std::lock_guard lock(gate);
-    state.volumeReady=ready;
-    state.volumeMode=static_cast<unsigned char>(status.load());
-    if(key) history.volume(key,repeat,status==Status::shared);
-    if(key>0) ++state.volumeUp;
-    if(key<0) ++state.volumeDown;
-    if(repeat) ++state.repeats;
-    publish();
+    return rc;
 }
 void mediaLoop(){
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
     std::unique_ptr<MediaWatch> watch;
     TrackPanel panel;
-    SessionFade fade;
     uint64_t cursor=0;
     Entry events[64];
     State s{};
@@ -91,23 +46,9 @@ void mediaLoop(){
             mediaLog.pending.clear();
         }
         HANDLE waits[]={quit,wake,watch?watch->sessions->h:nullptr,watch?watch->changed->h:nullptr};
-        fade.expire();
-        auto timeout=std::min<DWORD>(fade.timeout(),watch?watch->timeout():INFINITE);
+        DWORD timeout=watch?watch->timeout():INFINITE;
         if(panel.manager) timeout=std::min<DWORD>(timeout,40);
         auto rc=WaitForMultipleObjects(waits[2] && waits[3]?4:2,waits,FALSE,timeout);
-        uint64_t first=cursor;
-        if(rc==WAIT_OBJECT_0 || rc==WAIT_OBJECT_0+1){
-            std::lock_guard lock(gate);
-            if(loggingEnabled && !volumeLines.empty()){
-                if(mediaLog.pending.empty()) mediaLog.pending.swap(volumeLines);
-                else mediaLog.pending+=volumeLines;
-            }
-            volumeLines.clear();
-            if(rc==WAIT_OBJECT_0+1){
-                s=state;
-                first=copyPending(playbackRing,events,cursor,s.total);
-            }
-        }
         if(rc==WAIT_OBJECT_0) break;
         if(rc==WAIT_FAILED){auto err=GetLastError();mediaLog.line("wait error=%lu",err);break;}
         if(rc!=WAIT_OBJECT_0+1){
@@ -124,9 +65,14 @@ void mediaLoop(){
             mediaLog.flush();
             continue;
         }
+        uint64_t first;
+        {
+            std::lock_guard lock(gate);
+            s=state;
+            first=copyPending(playbackRing,events,cursor,s.total);
+        }
         if(first>cursor){
             mediaLog.line("overrun dropped=%llu",first-cursor);
-            fade.release();
         }
         cursor=first;
         while(cursor<s.total && WaitForSingleObject(quit,0)==WAIT_TIMEOUT){
@@ -138,30 +84,12 @@ void mediaLoop(){
             mediaLog.line("event=%llu at=%02u:%02u:%02u.%03u %s action=%s held=%dms ETW=%.3fms age=%llums lost=%lu",
                 cursor,t.wHour,t.wMinute,t.wSecond,t.wMilliseconds,gestureName[e.kind],
                 actionName[e.action],e.held,e.delay,age,s.lost);
-            if(e.kind==Down){
-                if(e.fastPause && age<100 && WTSGetActiveConsoleSessionId()==s.session){
-                    try{
-                        auto manager=watch && watch->manager ? watch->manager : openManager();
-                        auto session=manager ? manager.GetCurrentSession() : MediaSession{nullptr};
-                        if(session && session.GetPlaybackInfo().PlaybackStatus()==MediaStatus::Playing)
-                            fade.begin(session.SourceAppUserModelId().c_str());
-                    }catch(const winrt::hresult_error& ex){mediaException("fast-pause",ex);}
-                }
-                continue;
-            }
-            if(e.kind==Up) continue;
-            if(!e.action || e.action>4){fade.release();continue;}
+            if(!e.action || e.action>4) continue;
             if(age>1000 || WTSGetActiveConsoleSessionId()!=s.session){
-                fade.release();
                 mediaLog.line("skipped=%s",age>1000?"stale":"inactive-session");
                 continue;
             }
             auto error=sendMediaCommand(e.action,watch.get(),panel);
-            if(fade){
-                // Keep buffered audio silent while the player handles the command.
-                if(!error) WaitForSingleObject(quit,100);
-                fade.release();
-            }
             if(watch) watch->arm();
             std::lock_guard lock(gate);
             state.mediaError=error;
@@ -169,7 +97,6 @@ void mediaLoop(){
         }
         mediaLog.flush();
     }
-    fade.release();
     panel.manager=nullptr;
     watch.reset();
     winrt::uninit_apartment();
@@ -183,20 +110,18 @@ void startListening(){
     loggingEnabled=cfg.logging!=0;
     {
         std::lock_guard lock(gate);
-        button.reset(); state={}; history={};
+        button.reset(); state={};
         state.pid=GetCurrentProcessId();
         ProcessIdToSessionId(state.pid,&state.session);
         publish();
     }
     playerThread=std::jthread(mediaLoop);
     listenerThread=std::jthread(listener);
-    pods::configure(cfg.volume!=0);
     running=true;
 }
 void stopListening(){
     if(!running) return;
     SetEvent(quit);
-    pods::configure(false);
     listenerThread.join();
     playerThread.join();
     running=false;
@@ -204,15 +129,11 @@ void stopListening(){
 LRESULT CALLBACK notices(HWND hwnd,UINT msg,WPARAM event,LPARAM data){
     switch(msg){
     case WM_POWERBROADCAST:
-        if(event==PBT_APMSUSPEND) pods::suspended=true;
-        if(event==PBT_APMRESUMEAUTOMATIC || event==PBT_APMRESUMESUSPEND) pods::suspended=false;
         if(event==PBT_APMSUSPEND || event==PBT_APMRESUMEAUTOMATIC || event==PBT_APMRESUMESUSPEND)
             clearClicks=true;
         if(event==PBT_APMRESUMEAUTOMATIC || event==PBT_APMRESUMESUSPEND) SetEvent(refresh);
         return TRUE;
     case WM_WTSSESSION_CHANGE:
-        if(event==WTS_SESSION_LOCK || event==WTS_CONSOLE_DISCONNECT) pods::locked=true;
-        if(event==WTS_SESSION_UNLOCK || event==WTS_CONSOLE_CONNECT) pods::locked=false;
         clearClicks=true; return 0;
     case WM_QUERYENDSESSION: return TRUE;
     case WM_ENDSESSION: if(event) SetEvent(shutdownEvent); return 0;

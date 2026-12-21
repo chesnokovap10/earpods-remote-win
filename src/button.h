@@ -5,15 +5,21 @@
 
 struct Settings {
     // single, double, triple, hold, gap, hold threshold, debounce, flush
-    int v[8]{1,2,3,0,300,600,20,5};
+    int v[8]{1,2,3,0,800,4000,20,5};
     int logging=0;
-    int volume=0;
     static constexpr int lo[]{0,0,0,0,100,300,0,1};
-    static constexpr int hi[]{4,4,4,4,800,2000,50,50};
+    static constexpr int hi[]{4,4,4,4,800,6000,50,50};
     static constexpr int step[]{1,1,1,1,10,50,5,1};
+    void adjust(int row,int direction) {
+        if(row>=0 && row<8){
+            v[row]+=direction*step[row];
+            if(v[row]>hi[row]) v[row]=lo[row];
+            if(v[row]<lo[row]) v[row]=hi[row];
+        } else if(row==8) logging=!logging;
+    }
     bool valid() const {
         for(int i=0;i<8;i++) if(v[i]<lo[i] || v[i]>hi[i]) return false;
-        return (logging==0 || logging==1) && (volume==0 || volume==1);
+        return logging==0 || logging==1;
     }
 };
 

@@ -68,7 +68,7 @@ HRESULT clean(Tasks& tasks,const wstring& base,const wchar_t* registry,Handle& c
     auto hr=tasks.configure(false);
     if(FAILED(hr) && hr!=HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) return hr;
 
-    for(auto& file:{logs+L"\\media.log.1",logs+L"\\media.log",dir+L"\\volume.bin"}){
+    for(auto& file:{logs+L"\\media.log.1",logs+L"\\media.log"}){
         target=file;
         if(auto rc=removeFile(file)) return HRESULT_FROM_WIN32(rc);
     }
