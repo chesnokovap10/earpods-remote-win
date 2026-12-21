@@ -107,6 +107,8 @@ void mediaLoop(){
     winrt::init_apartment(winrt::apartment_type::multi_threaded);
     std::unique_ptr<MediaWatch> watch;
     TrackPanel panel;
+    auto manager=openManager();
+    FirstClick firstClick;
     uint64_t cursor=0;
     Entry events[64];
     State s{};
@@ -115,7 +117,7 @@ void mediaLoop(){
             auto cfg=settings();
             logError=0;
             mediaLog.line("start commit=%s window=%d hold=%d debounce=%d flush=%d",buildCommit,cfg.v[4],cfg.v[5],cfg.v[6],cfg.v[7]);
-            watch=std::make_unique<MediaWatch>(openManager());
+            watch=std::make_unique<MediaWatch>(manager);
             mediaLog.flush();
         }else if(!loggingEnabled && watch){
             watch.reset();
@@ -144,8 +146,9 @@ void mediaLoop(){
             if(rc==WAIT_TIMEOUT){
                 if(panel.manager){
                     auto current=snapshot();
-                    if(current.total!=cursor || WTSGetActiveConsoleSessionId()!=current.session)
-                        panel.manager=nullptr;
+                    if(current.total!=cursor || pods::locked || pods::suspended ||
+                       WTSGetActiveConsoleSessionId()!=current.session)
+                        panel={};
                     else panel.poll();
                 }
                 if(watch && watch->timeout()==0) watch->delayed();
@@ -155,30 +158,39 @@ void mediaLoop(){
             continue;
         }
         if(first>cursor){
+            firstClick.clear();
             mediaLog.line("overrun dropped=%llu",first-cursor);
         }
         cursor=first;
         while(cursor<s.total && WaitForSingleObject(quit,0)==WAIT_TIMEOUT){
             const auto& e=events[cursor++%64];
-            if(e.kind==Down || e.kind==Reset || e.action) panel.manager=nullptr;
+            if(e.kind==Down || e.kind==Reset || e.action) panel={};
             if(e.action) mediaLog.seq=cursor;
             auto age=GetTickCount64()-e.created;
             const auto& t=e.time;
             mediaLog.line("event=%llu at=%02u:%02u:%02u.%03u %s action=%s held=%dms ETW=%.3fms age=%llums lost=%lu",
                 cursor,t.wHour,t.wMinute,t.wSecond,t.wMilliseconds,gestureName[e.kind],
                 actionName[e.action],e.held,e.delay,age,s.lost);
-            if(!e.action && e.kind!=Down) continue;
-            if(age>1000 || WTSGetActiveConsoleSessionId()!=s.session){
+            if(e.kind==Reset || e.kind==Single) firstClick.clear();
+            if(e.kind==Reset || ((e.kind==Up || e.kind==Single) && !e.action)) continue;
+            if(age>1000 || pods::locked || pods::suspended || WTSGetActiveConsoleSessionId()!=s.session){
+                firstClick.clear();
                 mediaLog.line("skipped=%s",age>1000?"stale":"inactive-session");
                 continue;
             }
+            auto plan=followUp(e.kind,e.action,firstClick.sent,bool(firstClick.target),firstClick.playing);
+            if(plan==FollowUp::restore) firstClick.restore();
             if(e.kind==Down){
-                if(!pods::locked && !pods::suspended && pods::soundCenter(e.kind)){
+                if(pods::soundCenter(e.kind)){
                     const bool accepted=pods::playCue(pods::Cue::step);
                     mediaLog.line("center cue=step accepted=%d",accepted);
                 }
                 continue;
             }
+            if(e.kind==Up) firstClick.capture(manager);
+            else firstClick.clear();
+            if(plan==FollowUp::consumed) continue;
+            if(!e.action) continue;
             if(e.action==toggleVolume){
                 std::lock_guard lock(settingsGate);
                 if(WaitForSingleObject(quit,0)!=WAIT_TIMEOUT || pods::locked || pods::suspended) continue;
@@ -193,6 +205,8 @@ void mediaLoop(){
                 continue;
             }
             auto error=sendMediaCommand(e.action,watch.get(),panel);
+            if(e.kind==Up) firstClick.sent=!error;
+            if(error) panel={};
             if(watch) watch->arm();
             std::lock_guard lock(gate);
             state.mediaError=error;
@@ -200,7 +214,9 @@ void mediaLoop(){
         }
         mediaLog.flush();
     }
-    panel.manager=nullptr;
+    panel={};
+    firstClick.clear();
+    manager=nullptr;
     watch.reset();
     winrt::uninit_apartment();
     mediaLog.line("stop"); mediaLog.flush();

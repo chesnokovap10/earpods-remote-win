@@ -109,6 +109,44 @@ DWORD shellCommand(WORD command,const char* name){
     return error;
 }
 
+// Remember the original session for the duration of a click series.
+struct FirstClick {
+    MediaSession target{nullptr};
+    bool sent=false, playing=false;
+
+    void clear(){ target=nullptr; sent=false; }
+    void capture(const MediaManager& manager){
+        clear();
+        if(!manager) return;
+        try{
+            auto session=manager.GetCurrentSession();
+            if(!session) return;
+            auto state=session.GetPlaybackInfo().PlaybackStatus();
+            if(state!=MediaStatus::Playing && state!=MediaStatus::Paused &&
+               state!=MediaStatus::Stopped) return;
+            playing=state==MediaStatus::Playing;
+            target=session;
+        }catch(const winrt::hresult_error& e){mediaException("capture",e);}
+    }
+    void restore(){
+        if(!sent) return;
+        sent=false;
+        if(!target){
+            shellCommand(APPCOMMAND_MEDIA_PLAY_PAUSE,"UndoPlayPause");
+            return;
+        }
+        auto session=target;
+        target=nullptr;
+        try{
+            auto op=playing ? session.TryPlayAsync() : session.TryPauseAsync();
+            auto status=op.wait_for(std::chrono::milliseconds(120));
+            bool pending=status==winrt::Windows::Foundation::AsyncStatus::Started;
+            mediaLog.line("restore=%s result=%s",playing?"Play":"Pause",
+                          pending?"pending":op.GetResults()?"accepted":"rejected");
+        }catch(const winrt::hresult_error& e){mediaException("restore",e);}
+    }
+};
+
 // Chrome drops its media session between tracks. Keep the player thread
 // responsive while waiting for the replacement to settle.
 struct TrackPanel {

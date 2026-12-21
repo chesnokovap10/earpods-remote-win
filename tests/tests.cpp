@@ -779,6 +779,52 @@ int main(){
         puts("Center cue: single, triple, mute and no duplicate on release or hold OK");
         puts("Settings migration, 800 ms click and single hold toggle at 4s OK");
     }
+    {
+        Button btn;
+        std::vector<int> commands;
+        auto dispatch=[&](Kind kind,int held){
+            int action=btn.actionFor(kind,held);
+            if(action) commands.push_back(action);
+        };
+        auto edge=[&](int t,bool down){btn.input(t*1000LL,down,dispatch);};
+        edge(0,true); edge(5,true);
+        assert(commands.empty());
+        edge(120,false);
+        assert(commands==std::vector<int>{1});
+        btn.advance(800000,dispatch);
+        assert(commands==std::vector<int>{1});
+        edge(900,true); edge(1000,false); edge(1100,true); edge(1200,false);
+        btn.advance(1900000,dispatch);
+        assert((commands==std::vector<int>{1,1,2}));
+        commands.clear();
+        edge(2000,true); edge(2100,false); edge(2200,true); edge(2300,false); edge(2400,true);
+        assert((commands==std::vector<int>{1,3}));
+        edge(2500,false); commands.clear();
+        edge(3000,true); btn.advance(6999999,dispatch);
+        assert(commands.empty());
+        btn.advance(7000000,dispatch);
+        assert(commands==std::vector<int>{toggleVolume});
+        edge(7200,false);
+        assert(commands==std::vector<int>{toggleVolume});
+        commands.clear(); btn.cfg.v[0]=4;
+        edge(8000,true); edge(8100,false); assert(commands.empty());
+        btn.advance(8800000,dispatch); assert(commands==std::vector<int>{4});
+        for(bool known:{false,true}){
+            assert(followUp(Down,0,true,known,true)==FollowUp::none);
+            assert(followUp(Double,2,true,known,true)==FollowUp::none);
+            assert(followUp(Triple,3,true,known,true)==FollowUp::none);
+            assert(followUp(Down,0,true,known,false)==(known?FollowUp::restore:FollowUp::none));
+        }
+        commands.clear(); btn.cfg.v[0]=1;
+        edge(9000,true); edge(13000,false);
+        assert(commands==std::vector<int>{toggleVolume});
+        commands.clear(); btn.cfg.v[3]=4;
+        edge(14000,true); edge(18000,false);
+        assert(commands==std::vector<int>{4});
+        assert(followUp(Hold,toggleVolume,true,true,true)==FollowUp::none);
+        assert(followUp(Down,0,false,true,false)==FollowUp::none);
+        puts("Immediate PlayPause on first short UP only, single commit, multi-click, hold and custom binding OK");
+    }
     Button b;
     // The historical replay was recorded with the original 300/600 ms settings.
     b.cfg.v[3]=0; b.cfg.v[4]=300; b.cfg.v[5]=600;
@@ -828,5 +874,5 @@ int main(){
     fresh(); b.cfg.v[4]=300; b.cfg.v[0]=2;
     key(0,true); assert(result.empty()); key(100,false); b.advance(300000,emit);
     assert(result==std::vector<Kind>{Single});
-    puts("Deferred single, 299/300 ms boundary, double timeout, instant triple, bounce, reset OK");
+    puts("Gesture completion, 299/300 ms boundary, double timeout, instant triple, bounce, reset OK");
 }

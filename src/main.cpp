@@ -172,8 +172,10 @@ void printEntry(const MonitorEntry& row,int width){
     if(row.volume){
         label=row.volume>0?L"VOL +":L"VOL −";
         swprintf_s(detail,L"  %ls    %ls",row.repeat?L"повтор":L"шаг",row.sharedInput?L"UNMUTE":L"MUTE");
-    }else if(e.kind==Up) swprintf_s(detail,L" %4d мс   задержка %.2f мс",e.held,e.delay);
+    }else if(e.kind==Up && e.action) swprintf_s(detail,L" %4d мс → %ls   задержка %.2f мс",e.held,actions[e.action],e.delay);
+    else if(e.kind==Up) swprintf_s(detail,L" %4d мс   задержка %.2f мс",e.held,e.delay);
     else if(e.kind==Down) swprintf_s(detail,L"   задержка %.2f мс",e.delay);
+    else if(e.kind==Single && !e.action) swprintf_s(detail,L"   серия завершена");
     else if(e.kind!=Reset) swprintf_s(detail,L"  →  %ls",actions[e.action]);
     swprintf_s(line,L"  %02u:%02u:%02u.%03u    %-9ls%ls",t.wHour,t.wMinute,t.wSecond,t.wMilliseconds,label,detail);
     color(row.volume?11:e.action?10:7);

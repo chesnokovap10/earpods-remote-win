@@ -36,11 +36,32 @@ struct Settings {
 };
 
 enum Kind { Down, Up, Single, Double, Triple, Hold, Reset };
+
+// Never undo a pause while counting presses or dispatching a skip.
+enum class FollowUp { none, restore, consumed };
+inline FollowUp followUp(Kind kind,int action,bool sent,bool known,bool playing){
+    if(!sent) return FollowUp::none;
+    if(kind==Down && !action && known && !playing) return FollowUp::restore;
+    if(kind!=Double && kind!=Triple) return FollowUp::none;
+    if(action==1) return FollowUp::consumed;
+    if(action==0) return FollowUp::restore;
+    return FollowUp::none;
+}
+
 struct Button {
     Settings cfg;
     int count=0;
     int64_t down=-1, up=-1, last=-1, anchor=-1;
     void reset() { count=0; down=up=last=anchor=-1; }
+
+    // UP is recorded before a custom hold action. A volume hold already consumed count.
+    int actionFor(Kind kind,int heldMs) const {
+        if(cfg.v[0]==1){
+            if(kind==Up && count==1 && heldMs<cfg.v[5]) return 1;
+            if(kind==Single) return 0; // the timer only closes the series
+        }
+        return kind>=Single && kind<=Hold ? cfg.v[kind-Single] : 0;
+    }
 
     template<class Emit>
     void advance(int64_t now, Emit emit) {
