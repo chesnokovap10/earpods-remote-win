@@ -6,7 +6,7 @@
 constexpr int toggleVolume=5;
 struct Settings {
     // single, double, triple, hold, gap, hold threshold, debounce, flush
-    int v[8]{1,2,3,toggleVolume,800,4000,20,5};
+    int v[8]{toggleVolume,2,3,0,800,3000,20,5};
     int logging=0;
     int volume=0;
     int volumeStep=5;

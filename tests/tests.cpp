@@ -717,7 +717,29 @@ int main(){
     defaults.logging=2; assert(!defaults.valid());
     {
         Settings c;
-        assert(c.v[4]==800 && c.v[5]==4000 && c.v[3]==toggleVolume && c.buttonSounds && !c.logging);
+        const int expected[]={toggleVolume,2,3,0,800,3000,20,5,0,0,5,1};
+        static_assert(sizeof expected==sizeof c);
+        assert(!memcmp(&c,expected,sizeof c));
+        Button factory;
+        std::vector<int> dispatched;
+        auto dispatchDefault=[&](Kind kind,int held){
+            int action=factory.actionFor(kind,held);
+            if(action) dispatched.push_back(action);
+        };
+        for(int clicks=1;clicks<=3;++clicks){
+            factory.reset();
+            for(int i=0;i<clicks;++i){
+                factory.input(i*200000,true,dispatchDefault);
+                factory.input(i*200000+90000,false,dispatchDefault);
+            }
+            factory.advance(1500000,dispatchDefault);
+        }
+        factory.reset();
+        factory.input(0,true,dispatchDefault);
+        factory.input(3000000,false,dispatchDefault);
+        factory.advance(4000000,dispatchDefault);
+        assert((dispatched==std::vector<int>{toggleVolume,2,3}));
+        puts("Factory settings: volume toggle, next, previous, no hold action OK");
         static_assert(offsetof(Settings,volumeStep)==40);
         assert(c.volumeStep==5);
         c.adjust(10,1); assert(c.volumeStep==6);
@@ -725,6 +747,7 @@ int main(){
         c.adjust(10,1); assert(c.volumeStep==1);
         c.adjust(9,1); assert(c.volume==1);
         c.adjust(9,-1); assert(c.volume==0);
+        c.adjust(3,-1); assert(c.v[3]==toggleVolume);
         c.adjust(3,-1); assert(c.v[3]==4);
         c.adjust(3,1); assert(c.v[3]==toggleVolume);
         c.adjust(11,1); assert(!c.buttonSounds);
@@ -735,6 +758,7 @@ int main(){
         c.v[3]=6; assert(!c.valid());
         for(int row=0;row<3;++row){
             Settings cfg;
+            cfg.v[0]=1; // Exercise the optional immediate Play/Pause binding.
             cfg.v[row]=4;
             cfg.adjust(row,1);
             assert(cfg.valid() && cfg.v[row]==toggleVolume);
@@ -775,8 +799,10 @@ int main(){
             assert(saved.volume==(bytes>=40));
             assert(saved.v[3]==4 && saved.logging==(bytes>=36));
         }
-        assert(decodeSettings(legacy,35).v[0]==1);
+        assert(decodeSettings(legacy,35).v[0]==toggleVolume);
         Button sampleButton;
+        sampleButton.cfg.v[3]=toggleVolume;
+        sampleButton.cfg.v[5]=4000;
         std::vector<Kind> events;
         auto log=[&](Kind kind,int){events.push_back(kind);};
         sampleButton.input(0,true,log);
@@ -811,6 +837,9 @@ int main(){
     }
     {
         Button btn;
+        btn.cfg.v[0]=1;
+        btn.cfg.v[3]=toggleVolume;
+        btn.cfg.v[5]=4000;
         std::vector<int> commands;
         auto dispatch=[&](Kind kind,int held){
             int action=btn.actionFor(kind,held);
