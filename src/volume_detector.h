@@ -474,8 +474,9 @@ struct Detector {
                     // Still allow a quick click confirmed by its own release.
                     // Quiet presses can score below 0.78. Accept them only when
                     // the release template has little correlation in either polarity.
+                    const bool quiet = amplitude >= 0.22f * press.level && amplitude < 0.35f * press.level;
                     bool clearPress = on >= 0.78f ||
-                        (on >= 0.72f && on - std::abs(off) >= 0.60f && amplitude >= 0.22f * press.level);
+                        (quiet && on >= 0.72f && on - std::abs(off) >= 0.60f);
                     // Below the calibrated hold threshold, a positive match to
                     // both templates is ambiguous. Keep release confirmation
                     // available, but never start repeating on silence alone.

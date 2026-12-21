@@ -625,6 +625,26 @@ int main(){
             logged(747,42,-.349f,.749f);
             assert(!idle.repeat(1000*pods::ms));
             puts("Calibration: 20:27 faint late release rejected OK");
+            // MUTE 20:43:46: four taps, then one unconfirmed onset caused five repeats.
+            idle={};
+            auto pulse=[&](int t,float peak,float on,float off){
+                pods::Edge e{};
+                e.time=t*pods::ms;
+                e.peak=peak;
+                return idle.classifyScores(e,idleProfile,on,off);
+            };
+            assert(pulse(0,-217,.990f,-.077f)==-1);
+            logged(184,159,.166f,.880f);
+            logged(400,-121,.845f,.089f);
+            assert(pulse(510,133,.111f,.880f)==-1);
+            logged(1203,-100,.843f,.018f);
+            assert(pulse(1298,111,.021f,.933f)==-1);
+            logged(1619,-115,.747f,.097f);
+            assert(pulse(1729,131,-.004f,.943f)==-1);
+            logged(2205,56,-.399f,.814f);
+            logged(2898,-146,.732f,-.068f);
+            for(int t=500;t<=1550;t+=150) assert(!idle.repeat((2898+t)*pods::ms));
+            puts("MUTE 20:43: four minus taps preserved, no runaway repeats OK");
         }
         assert(pods::embeddedProfile(Codec::alc294,idleProfile));
         // MUTE 20:14:52: a weak release in a burst confirmed a false click.
