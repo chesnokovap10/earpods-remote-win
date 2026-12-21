@@ -13,7 +13,7 @@ struct Settings {
     int buttonSounds=1;
     static constexpr int maxVolumeStep=10;
     static constexpr int lo[]{0,0,0,0,100,300,0,1};
-    static constexpr int hi[]{4,4,4,toggleVolume,800,6000,50,50};
+    static constexpr int hi[]{toggleVolume,toggleVolume,toggleVolume,toggleVolume,800,6000,50,50};
     static constexpr int step[]{1,1,1,1,10,50,5,1};
     void adjust(int row,int direction) {
         if(row>=0 && row<8){
@@ -44,7 +44,7 @@ inline FollowUp followUp(Kind kind,int action,bool sent,bool known,bool playing)
     if(kind==Down && !action && known && !playing) return FollowUp::restore;
     if(kind!=Double && kind!=Triple) return FollowUp::none;
     if(action==1) return FollowUp::consumed;
-    if(action==0) return FollowUp::restore;
+    if(action==0 || action==toggleVolume) return FollowUp::restore;
     return FollowUp::none;
 }
 

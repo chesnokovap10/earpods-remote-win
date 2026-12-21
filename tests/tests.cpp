@@ -733,6 +733,36 @@ int main(){
         auto off=decodeSettings(data,sizeof data); assert(!off.buttonSounds && !off.v[3]);
         assert(decodeSettings(data,40).v[3]==toggleVolume);
         c.v[3]=6; assert(!c.valid());
+        for(int row=0;row<3;++row){
+            Settings cfg;
+            cfg.v[row]=4;
+            cfg.adjust(row,1);
+            assert(cfg.valid() && cfg.v[row]==toggleVolume);
+            memcpy(data,&cfg,sizeof cfg);
+            Button clicks;
+            clicks.cfg=decodeSettings(data,sizeof data);
+            std::vector<int> actionsSeen;
+            auto collect=[&](Kind kind,int held){
+                int action=clicks.actionFor(kind,held);
+                if(action) actionsSeen.push_back(action);
+            };
+            for(int i=0;i<=row;++i){
+                clicks.input(i*200000,true,collect);
+                clicks.input(i*200000+90000,false,collect);
+            }
+            clicks.advance(1500000,collect);
+            if(row==0) assert(actionsSeen==std::vector<int>{toggleVolume});
+            else {
+                assert((actionsSeen==std::vector<int>{1,toggleVolume}));
+                auto kind=row==1?Double:Triple;
+                assert(followUp(kind,toggleVolume,true,true,true)==FollowUp::restore);
+                assert(followUp(kind,toggleVolume,false,false,false)==FollowUp::none);
+            }
+            cfg.adjust(row,1); assert(cfg.v[row]==0);
+            cfg.adjust(row,-1); assert(cfg.v[row]==toggleVolume);
+            cfg.v[row]=6; assert(!cfg.valid());
+        }
+        puts("Volume toggle: single, double and triple selection, reload and dispatch OK");
         int legacy[]={2,1,3,5,350,600,20,5,1,1,5};
         for(DWORD bytes:{40u,44u}){
             auto saved=decodeSettings(legacy,bytes);
