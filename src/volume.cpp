@@ -367,18 +367,18 @@ struct Amp : RtCodec {
     IAudioEndpointVolume* input;
     explicit Amp(IAudioEndpointVolume* endpoint) : input(endpoint) {}
     bool changed = false;
-    bool available[2]{};
+    unsigned original[2]{};
     MicRoute selected{};
     bool init(Codec type) {
         auto spec = hardware(type);
         if (!spec.vendor || !connect(spec.vendor, spec.subsystem)) return false;
-        available[0] = canUseAdc(*this,8);
-        available[1] = type==Codec::acer255 && canUseAdc(*this,9);
-        return available[0] || available[1];
+        original[0] = canUseAdc(*this,8);
+        if (type==Codec::acer255) original[1] = canUseAdc(*this,9);
+        return original[0] || original[1];
     }
     bool select(Codec type) {
         for (unsigned i=0;i<2;++i) {
-            if (!available[i]) continue;
+            if (!original[i]) continue;
             auto candidate = activeMicRoute(*this,8+i);
             if (!candidate.adc) continue;
             if (selected.adc) return false;
@@ -392,7 +392,7 @@ struct Amp : RtCodec {
         return get(selected.adc,11,0x2000)==value && get(selected.adc,11)==value;
     }
     bool enable() {
-        if (!route() || !both(0x80))
+        if (!route() || !mutedAmp(*this,selected.adc))
             return false;
         changed = true;
         get(selected.adc, 3, 0x7025);
@@ -407,9 +407,10 @@ struct Amp : RtCodec {
             if (SUCCEEDED(input->GetMute(&muted)) && !muted)
                 return;
             try {
-                if (!both(0x80))
-                    get(selected.adc, 3, 0x7080);
-                if (both(0x80))
+                const auto saved = original[selected.adc-8];
+                if (!both(saved))
+                    get(selected.adc, 3, 0x7000 | saved);
+                if (both(saved))
                     return;
             } catch (...) {
             }

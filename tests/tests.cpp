@@ -92,12 +92,13 @@ int main(){
     {
         struct RouteIO {
             unsigned stream=0, pin=0x19, amp=0x80023f17;
+            unsigned left=0x80, right=0x80;
             unsigned get(unsigned node,unsigned verb,unsigned arg=0) const {
                 if(node==8 || node==9){
                     if(verb==0xf00) return arg==9?0x10051b:amp;
                     if(verb==0xf06) return stream;
                     if(verb==0xf02) return node==8?0x23:0x22;
-                    if(verb==11) return 0x80;
+                    if(verb==11) return arg==0x2000?left:right;
                 }
                 if(node==0x22 || node==0x23){
                     if(verb==0xf00) return 4;
@@ -108,6 +109,16 @@ int main(){
             }
         } hw;
         assert(pods::canUseAdc(hw,8) && !pods::activeMicRoute(hw,8).adc);
+        hw.left=0x97;
+        assert(!pods::canUseAdc(hw,8));
+        hw.right=0x97;
+        assert(pods::canUseAdc(hw,8)==0x97);
+        for(unsigned invalid:{0x17u,0x25u,0xc0u,0xffffffffu}){
+            hw.left=hw.right=invalid;
+            assert(!pods::canUseAdc(hw,8));
+        }
+        hw.left=hw.right=0x97;
+        puts("WaveRT: replug 97/97 accepted, unmuted and invalid gains rejected OK");
         hw.stream=0x10;
         assert(!pods::canUseAdc(hw,8));
         assert((pods::activeMicRoute(hw,8)==pods::MicRoute{8,0x23,0x19}));

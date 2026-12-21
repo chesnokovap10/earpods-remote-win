@@ -39,12 +39,21 @@ MicRoute activeMicRoute(const IO& hw, unsigned adc) {
     if (!(hw.get(pin,0xf07)&0x20)) return {};
     return {adc,selector,pin};
 }
+// A replug may leave gain at the codec's zero-dB offset (0x97 on
+// ALC294). Bit 7 is mute. The stereo override needs one restorable value.
 template<class IO>
-bool canUseAdc(const IO& hw, unsigned adc) {
+unsigned mutedAmp(const IO& hw, unsigned adc) {
     const auto caps=hw.get(adc,0xf00,9);
-    if ((caps>>20 & 15)!=1 || (caps&3)!=3 || hw.get(adc,0xf06)!=0) return false;
+    if ((caps>>20 & 15)!=1 || (caps&3)!=3) return 0;
     const auto amp=hw.get((caps&8)?adc:1,0xf00,13);
-    return amp!=0xffffffff && (amp&0x80000000) && ((amp>>8)&127)>=0x25 &&
-           hw.get(adc,11,0x2000)==0x80 && hw.get(adc,11)==0x80;
+    const unsigned maxGain=(amp>>8)&127;
+    if (amp==0xffffffff || !(amp&0x80000000) || maxGain<0x25) return 0;
+    const unsigned left=hw.get(adc,11,0x2000);
+    if (left<0x80 || left>0x80+maxGain || left!=hw.get(adc,11)) return 0;
+    return left;
+}
+template<class IO>
+unsigned canUseAdc(const IO& hw, unsigned adc) {
+    return hw.get(adc,0xf06)==0 ? mutedAmp(hw,adc) : 0;
 }
 } // namespace pods
