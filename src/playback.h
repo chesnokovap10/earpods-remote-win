@@ -113,8 +113,9 @@ DWORD shellCommand(WORD command,const char* name){
 struct FirstClick {
     MediaSession target{nullptr};
     bool sent=false, playing=false;
+    winrt::hstring source;
 
-    void clear(){ target=nullptr; sent=false; }
+    void clear(){ target=nullptr; source.clear(); sent=false; }
     void capture(const MediaManager& manager){
         clear();
         if(!manager) return;
@@ -124,6 +125,7 @@ struct FirstClick {
             auto state=session.GetPlaybackInfo().PlaybackStatus();
             if(state!=MediaStatus::Playing && state!=MediaStatus::Paused &&
                state!=MediaStatus::Stopped) return;
+            source=session.SourceAppUserModelId();
             playing=state==MediaStatus::Playing;
             target=session;
         }catch(const winrt::hresult_error& e){mediaException("capture",e);}
@@ -136,7 +138,7 @@ struct FirstClick {
             return;
         }
         auto session=target;
-        target=nullptr;
+        // Keep the original state until the series ends.
         try{
             auto op=playing ? session.TryPlayAsync() : session.TryPauseAsync();
             auto status=op.wait_for(std::chrono::milliseconds(120));
@@ -147,13 +149,32 @@ struct FirstClick {
     }
 };
 
+inline bool idlePlayer(MediaStatus state){
+    return state==MediaStatus::Paused || state==MediaStatus::Stopped;
+}
+
+inline bool startAfterSkip(Kind kind,MediaStatus state,MediaStatus original,bool samePlayer){
+    if(!samePlayer) return false;
+    if(kind!=Double && kind!=Triple) return false;
+    return idlePlayer(original==MediaStatus::Closed ? state : original);
+}
+
 // Chrome drops its media session between tracks. Keep the player thread
 // responsive while waiting for the replacement to settle.
 struct TrackPanel {
     MediaManager manager{nullptr};
     winrt::hstring source;
     ULONGLONG deadline=0,stable=0;
-    bool gap=false;
+    bool start=false,gap=false;
+
+    bool ready(MediaStatus status,ULONGLONG now){
+        if(!((start && idlePlayer(status)) || (gap && status==MediaStatus::Playing))){
+            stable=0;
+            return false;
+        }
+        if(!stable) stable=now;
+        return now-stable>=150;
+    }
 
     void poll(){
         auto now=GetTickCount64();
@@ -164,38 +185,54 @@ struct TrackPanel {
             if(session.SourceAppUserModelId()!=source){manager=nullptr;return;}
             auto status=session.GetPlaybackInfo().PlaybackStatus();
             if(status==MediaStatus::Closed){gap=true;stable=0;return;}
-            if(!gap || status!=MediaStatus::Playing){stable=0;return;}
-            if(!stable){stable=now;return;}
-            if(now-stable<150) return;
+            if(!ready(status,now)) return;
+            auto active=manager;
             manager=nullptr;
-            // PLAY (not PLAY_PAUSE) leaves the already playing track running.
-            shellCommand(APPCOMMAND_MEDIA_PLAY,"ShowPlaying");
+            if(idlePlayer(status)){
+                auto op=session.TryPlayAsync();
+                auto result=op.wait_for(std::chrono::milliseconds(120));
+                bool pending=result==winrt::Windows::Foundation::AsyncStatus::Started;
+                bool accepted=pending || op.GetResults();
+                mediaLog.line("GSMTC action=PlayAfterSkip result=%s",
+                              pending?"pending":accepted?"accepted":"rejected");
+                if(accepted) return;
+                auto current=active.GetCurrentSession();
+                if(!current || current.SourceAppUserModelId()!=source) return;
+                shellCommand(APPCOMMAND_MEDIA_PLAY,"PlayAfterSkip");
+            }else shellCommand(APPCOMMAND_MEDIA_PLAY,"ShowPlaying");
         }catch(const winrt::hresult_error& e){mediaException("panel",e);stable=0;}
     }
 };
 
-DWORD sendMediaCommand(int action,const MediaWatch* watch,TrackPanel& panel){
+DWORD sendMediaCommand(int action,Kind kind,MediaStatus original,const winrt::hstring& originalSource,
+                       MediaManager manager,TrackPanel& panel){
     // Avoid opening the shell flyout just as a browser replaces its media session.
     if(action==2 || action==3){
-        bool submitted=false;
+        bool submitted=false,start=false;
+        winrt::hstring source;
         try{
-            auto manager=watch && watch->manager ? watch->manager : openManager();
+            if(!manager) manager=openManager();
             auto session=manager ? manager.GetCurrentSession() : MediaSession{nullptr};
-            if(session && session.SourceAppUserModelId()==L"chrome.exe"){
-                auto controls=session.GetPlaybackInfo().Controls();
-                bool next=action==2;
-                if(next ? controls.IsNextEnabled() : controls.IsPreviousEnabled()){
-                    auto source=session.SourceAppUserModelId();
-                    auto op=next ? session.TrySkipNextAsync() : session.TrySkipPreviousAsync();
-                    submitted=true;
-                    auto status=op.wait_for(std::chrono::milliseconds(400));
-                    bool pending=status==winrt::Windows::Foundation::AsyncStatus::Started;
-                    bool accepted=pending || op.GetResults();
-                    mediaLog.line("GSMTC action=%s result=%s",actionName[action],
-                                  pending?"pending":accepted?"accepted":"rejected");
-                    if(accepted){
-                        panel={manager,source,GetTickCount64()+3000};
-                        return ERROR_SUCCESS;
+            if(session){
+                source=session.SourceAppUserModelId();
+                auto info=session.GetPlaybackInfo();
+                start=startAfterSkip(kind,info.PlaybackStatus(),original,
+                                     originalSource.empty() || source==originalSource);
+                if(source==L"chrome.exe"){
+                    auto controls=info.Controls();
+                    bool next=action==2;
+                    if(next ? controls.IsNextEnabled() : controls.IsPreviousEnabled()){
+                        auto op=next ? session.TrySkipNextAsync() : session.TrySkipPreviousAsync();
+                        submitted=true;
+                        auto status=op.wait_for(std::chrono::milliseconds(400));
+                        bool pending=status==winrt::Windows::Foundation::AsyncStatus::Started;
+                        bool accepted=pending || op.GetResults();
+                        mediaLog.line("GSMTC action=%s result=%s",actionName[action],
+                                      pending?"pending":accepted?"accepted":"rejected");
+                        if(accepted){
+                            panel={manager,source,GetTickCount64()+3000,0,start};
+                            return ERROR_SUCCESS;
+                        }
                     }
                 }
             }
@@ -204,9 +241,11 @@ DWORD sendMediaCommand(int action,const MediaWatch* watch,TrackPanel& panel){
             // After submission the track may have changed even if the session closed.
             if(submitted) return ERROR_GEN_FAILURE;
         }
+        auto error=shellCommand(action==2?APPCOMMAND_MEDIA_NEXTTRACK:APPCOMMAND_MEDIA_PREVIOUSTRACK,
+                                actionName[action]);
+        if(!error && start) panel={manager,source,GetTickCount64()+3000,0,true};
+        return error;
     }
 
-    constexpr WORD commands[]={0,APPCOMMAND_MEDIA_PLAY_PAUSE,APPCOMMAND_MEDIA_NEXTTRACK,
-                               APPCOMMAND_MEDIA_PREVIOUSTRACK,APPCOMMAND_MEDIA_STOP};
-    return shellCommand(commands[action],actionName[action]);
+    return shellCommand(action==1?APPCOMMAND_MEDIA_PLAY_PAUSE:APPCOMMAND_MEDIA_STOP,actionName[action]);
 }

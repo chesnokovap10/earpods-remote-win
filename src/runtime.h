@@ -187,6 +187,9 @@ void mediaLoop(){
                 }
                 continue;
             }
+            auto originalSource=firstClick.source;
+            auto original=!firstClick.target ? MediaStatus::Closed :
+                firstClick.playing ? MediaStatus::Playing : MediaStatus::Paused;
             if(e.kind==Up) firstClick.capture(manager);
             else firstClick.clear();
             if(plan==FollowUp::consumed) continue;
@@ -204,7 +207,7 @@ void mediaLoop(){
                 mediaLog.line("volume toggle enabled=%d error=%lu",cfg.volume,result);
                 continue;
             }
-            auto error=sendMediaCommand(e.action,watch.get(),panel);
+            auto error=sendMediaCommand(e.action,e.kind,original,originalSource,manager,panel);
             if(e.kind==Up) firstClick.sent=!error;
             if(error) panel={};
             if(watch) watch->arm();

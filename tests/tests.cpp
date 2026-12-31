@@ -1,3 +1,4 @@
+#include "playback.h"
 #include "volume.h"
 #include "trace.h"
 #include "tones.h"
@@ -62,6 +63,32 @@ void testUninstall(){
 }
 
 int main(){
+    {
+        using enum MediaStatus;
+        for(auto kind:{Double,Triple}){
+            assert(!startAfterSkip(kind,Paused,Paused,false));
+            assert(startAfterSkip(kind,Paused,Closed,true));
+            assert(startAfterSkip(kind,Stopped,Closed,true));
+            assert(!startAfterSkip(kind,Playing,Closed,true));
+            assert(!startAfterSkip(kind,Changing,Closed,true));
+            assert(!startAfterSkip(kind,Paused,Playing,true));
+            assert(startAfterSkip(kind,Playing,Paused,true));
+        }
+        assert(!startAfterSkip(Single,Paused,Closed,true));
+        assert(!startAfterSkip(Hold,Stopped,Closed,true));
+        TrackPanel panel;
+        assert(!panel.ready(Paused,100));
+        panel.start=true;
+        assert(!panel.ready(Stopped,200));
+        assert(!panel.ready(Changing,350));
+        assert(!panel.ready(Paused,400));
+        assert(panel.ready(Paused,550));
+        assert(!panel.ready(Playing,600));
+        panel.gap=true;
+        assert(!panel.ready(Playing,700));
+        assert(panel.ready(Playing,850));
+        puts("Double/triple skip playback and session transitions OK");
+    }
     for(int step=1;step<=Settings::maxVolumeStep;++step){
         float before=step/100.f;
         float target=pods::steppedVolume(before,-1,step);
